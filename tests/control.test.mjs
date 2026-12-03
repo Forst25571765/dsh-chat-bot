@@ -1,6 +1,5 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { setTimeout as delay } from 'node:timers/promises'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -251,19 +250,49 @@ test('交互细节完整展示，超长权限请求不会以截断提示取得�
   assert.equal(context.bridge.pendingFor(requestIdFor(message({ messageId: 'm2' }))).length, 0)
 })
 
-test('交互过期后回答被拒绝；插件重启不恢复旧审批的授权能力', async t => {
-  for (const restart of [false, true]) {
-    const context = setup(t, { interactionTimeoutMs: restart ? 1000 : 30 })
-    context.host.onTurn = async (_request, session, signal) => ({ text: String(await context.host.approve(session, signal)) })
-    await context.deliver([message()])
-    const interaction = context.bridge.pendingFor(requestIdFor(message()))[0]
-    if (restart) context.restart()
-    else await delay(40)
-    const reply = await context.deliver([message({ messageId: 'late', text: `/approve ${interaction.id}` })])
-    assert.match(reply[0].text, /失效|过期|完成/)
-    assert.deepEqual(context.host.decisions, ['cancelled'])
-    assert.equal(context.store.getInteraction(interaction.id).state, restart ? 'lost' : 'expired')
+test('交互过期后回答被拒绝', async t => {
+  for (const delayedReply of [false, true]) {
+    await t.test(delayedReply ? '回复延迟至审批过期' : '正常回复', async t => {
+      const context = setup(t, { interactionTimeoutMs: 30 })
+      const value = message()
+      const taskId = requestIdFor(value)
+      context.host.onTurn = async (_request, session, signal) => ({ text: String(await context.host.approve(session, signal)) })
+      await context.deliver([value], {
+        send: delayedReply ? async () => {
+          await until(() => context.store.interactionsForTask(taskId).some(interaction => interaction.state === 'expired'))
+        } : undefined,
+      })
+      // 回复处理较慢时审批可能已经过期，仍须能读取持久化的原审批 ID。
+      const [interaction] = context.store.interactionsForTask(taskId)
+      assert.ok(interaction, '应已生成并保存审批记录')
+      if (delayedReply) assert.equal(interaction.state, 'expired')
+      await until(() => context.store.getInteraction(interaction.id)?.state === 'expired')
+      await context.host.sessions.values().next().value.done
+      assert.equal(context.bridge.pendingFor(taskId).length, 0)
+      const reply = await context.deliver([message({ messageId: 'late', text: `/approve ${interaction.id}` })])
+      assert.match(reply[0].text, /失效|过期|完成/)
+      assert.deepEqual(context.host.decisions, ['cancelled'])
+      assert.equal(context.store.getInteraction(interaction.id).state, 'expired')
+    })
   }
+})
+
+test('插件重启不恢复旧审批的授权能力', async t => {
+  const context = setup(t, { interactionTimeoutMs: 30_000 })
+  const value = message()
+  context.host.onTurn = async (_request, session, signal) => ({ text: String(await context.host.approve(session, signal)) })
+  await context.deliver([value])
+  const [interaction] = context.store.interactionsForTask(requestIdFor(value))
+  assert.ok(interaction, '应已生成并保存审批记录')
+  assert.equal(interaction.state, 'pending')
+  assert.ok(interaction.expiresAt > Date.now(), '重启前审批应尚未过期')
+  context.restart()
+  await context.host.sessions.values().next().value.done
+  assert.equal(context.store.getInteraction(interaction.id).state, 'lost')
+  const reply = await context.deliver([message({ messageId: 'late', text: `/approve ${interaction.id}` })])
+  assert.match(reply[0].text, /失效|过期|完成/)
+  assert.deepEqual(context.host.decisions, ['cancelled'])
+  assert.equal(context.store.getInteraction(interaction.id).state, 'lost')
 })
 
 test('重启后继续查询原任务，生成结果时自动恢复被动回复，反复扫描也只发送一次', async t => {
