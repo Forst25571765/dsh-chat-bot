@@ -1,0 +1,13 @@
+# 复制到个人 DSH_HOME 下，修改地址和模型 ID，再通过 --patch 加载。
+# DSH 插件模式使用该宿主模型；独立 npm start 仍为 echo 联调。
+- id: llm-pi-ai
+  config:
+    providers:
+      team-gateway:
+        displayName: 个人开发模型
+        apiKeyEnv: CHAT_BOT_MODEL_API_KEY
+        api: openai-completions
+        baseURL: https://gateway.example.com/v1
+        models:
+          - id: replace-with-your-model-id
+            name: 个人开发模型

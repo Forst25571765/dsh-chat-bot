@@ -1,0 +1,378 @@
+# DSH 聊天机器人插件
+
+项目使用 TypeScript。一个逻辑 Bot 统一管理授权、注册命令、会话、任务和长期记忆，通过渠道适配器接入 QQ、微信等平台，通过后端接口调用 DSH。QQ 使用腾讯官方 `@tencent-connect/qqbot-nodejs`；独立运行入口用于 QQ echo 收发联调，回复“收到：原文”。
+
+核心已实现多渠道授权、命令注册、多策略会话、任务控制、原生交互、显式长期记忆和恢复投递。QQ 可以直接装配运行；微信已提供可注入客户端的文字适配器，真实登录与网络客户端需另行提供。两个渠道共用业务服务，默认分别保存历史和个人记忆。
+
+## 文档导航
+
+| 文档 | 维护内容 |
+| --- | --- |
+| [插件架构设计](./DSH_插件架构.md) | 当前组件、依赖、身份与授权、命令、会话/记忆及回复恢复语义。 |
+| [三模块分工与接口约定](./三模块划分与接口约定.md) | 微信、QQ、Bot 核心的维护边界、公共契约、交付状态与验收矩阵。 |
+| [Phase 2 任务书](./phase_cli_2-研-1.md) | 课程任务与开发约束。 |
+
+## 文件与职责
+
+| 文件 | 职责 |
+| --- | --- |
+| `src/core/contracts.ts`、`src/core/ports/` | 公共消息、渠道身份、后端和分职责仓储接口。 |
+| `src/core/bot.ts`、`src/core/application.ts` | 统一收发、队列、去重、稳定事件分类和业务协调。 |
+| `src/core/authorization.ts` | 按渠道账号检查用户、群、操作权限和资源归属。 |
+| `src/core/commands/`、`src/commands/` | 命令注册机制与帮助、会话、任务、交互、记忆命令模块。 |
+| `src/core/session-router.ts`、`src/core/services/` | 会话策略、任务、交互、记忆、投递和恢复服务。 |
+| `src/core/ports/files.ts`、`src/core/services/files.ts`、`src/host/dsh-files.ts` | 托管文件、存储/字节流契约、文件授权及可注入的 DSH 文件桥。 |
+| `src/channels/qq/` | `index.ts` 为入口，`client.ts` 创建 SDK 客户端，`adapter.ts` 转换消息与回复；`types.ts`、`config.ts`、`reply.ts` 分别维护契约、配置和回复策略。 |
+| `src/channels/weixin/` | `index.ts` 为入口，`types.ts` 定义客户端契约，`adapter.ts` 负责消息归一化与私有回复上下文恢复。 |
+| `src/handlers/echo.ts`、`src/handlers/dsh.ts` | 独立联调回复和原 QQ 业务入口的兼容门面。 |
+| `src/runtime/` | 配置归一化、逻辑 Bot 与多账号装配、统一生命周期。 |
+| `src/host/runtime.ts`、`src/host/config.ts`、`src/host/dsh-gateway.ts` | 原运行入口、配置和网关类型的兼容导出。 |
+| `src/host/dsh-host-gateway.ts` | 对接固定版本的 `sessionController` 与 `workspaceRegistry`，关联请求与真实回合。 |
+| `src/host/interactions.ts` | 接管本插件回合的审批及问题回调，校验交互有效期和回答结构，维护宿主 timed wait 声明。 |
+| `src/storage/` | SQLite schema v3、稳定文件映射、事务与单实例锁；保存业务状态、记忆和回复引用。 |
+| `src/index.ts`、`src/standalone.ts` | 分别提供 DSH 插件入口和独立运行入口。 |
+| `.nvmrc`、`.npmrc`、`package.json`、`package-lock.json` | 声明开发环境、依赖版本及完整依赖树。 |
+| `.env.example`、`config/` | 提供个人 QQ 凭据与 DSH 模型配置模板。 |
+| `tests/` | 使用模拟客户端验证收发、过滤、去重、取消和错误恢复。 |
+| `.github/workflows/ci.yml` | 在 Linux 和 Windows 上执行干净安装、类型检查、编译与测试。 |
+
+## 开发环境与依赖
+
+团队使用以下开发基线；升级时通过同一个 PR 更新版本声明、锁文件和相关说明。
+
+| 组件 | 版本 | 声明位置 |
+| --- | --- | --- |
+| Node.js | `24.23.0` | `.nvmrc` |
+| npm | `11.21.3` | `package.json#packageManager` |
+| DSH | `0.2.2-rc.5` | `package.json#engines.dsh` |
+| pnpm | `11.28.5`，仅供 DSH 管理插件 | 宿主安装步骤 |
+| QQ SDK | `1.0.6` | `package.json#dependencies` |
+| TypeScript | `5.9.3` | `package.json#devDependencies` |
+| Node.js 类型定义 | `24.19.4` | `package.json#devDependencies` |
+
+`package.json#engines` 约定运行范围为 Node.js `>=24.9.0 <25`、npm `>=11.21.3 <12`；`.npmrc` 启用版本检查。开发和 CI 使用表中的具体基线。DSH 尚在快速迭代，当前插件只声明兼容已选定的 `0.2.2-rc.5`，其他版本需联调后再调整声明。
+
+安装好基线 Node.js 后，在项目根目录执行：
+
+```sh
+npm install --global npm@11.21.3
+npm ci
+npm run check
+```
+
+已使用支持 `.nvmrc` 的版本管理器时，可由它读取 Node.js 基线。首次获取项目、切换分支和 CI 安装均使用 `npm ci`；只有新增或升级依赖时使用 `npm install`，并同时提交 `package.json` 和 `package-lock.json`。不要提交 `node_modules`，也不要在本项目根目录混用多种包管理器生成锁文件。
+
+`npm run check` 顺序执行类型检查、编译和测试。测试使用本地模拟客户端，不需要 QQ 账号、模型密钥或已启动的 DSH。
+
+## 配置由谁维护
+
+| 配置 | 团队提交到仓库 | 每个人或部署环境维护 |
+| --- | --- | --- |
+| 依赖和宿主版本 | 版本声明、锁文件、CI | 本机安装 |
+| QQ 机器人 | `.env.example` 中的变量名 | AppID、AppSecret、测试用户和测试群 |
+| 模型提供商 | 字段格式、协议示例和所需能力 | API 地址、协议、模型 ID、密钥 |
+| DSH 运行状态 | 接口和存储约定 | 独立的 `DSH_HOME`、会话、日志、Web 端口 |
+| 验收环境 | 验收步骤与测试约定 | 指定的测试机器人和模型账号 |
+
+`.env`、个人模型配置和密钥不进入版本控制。AppID 与模型 ID 也不要写进业务代码，由各自配置提供。多人共用同一台服务器时，使用独立系统账号，或分别指定 `DSH_HOME` 和 Web 端口，避免共享凭据、会话和本机配置。
+
+### QQ 配置
+
+将 `.env.example` 复制为个人 `.env`，填写：
+
+```dotenv
+QQ_BOT_APP_ID=自己的机器人AppID
+QQ_BOT_APP_SECRET=自己的机器人AppSecret
+```
+
+每人优先使用独立的开发机器人，在 QQ 开放平台配置相应场景权限、测试用户或群，以及平台要求的 IP 白名单。同一套机器人凭据只由一个联调实例监听；共用机器人时，由指定服务器运行该实例，其余成员通过它测试。
+
+### DSH 文字闭环配置
+
+先用独立入口确认 QQ 收发。临时设置 `QQ_LOG_IDENTITIES=1` 后执行 `npm start`，私聊或在测试群 @ 机器人，终端会输出 `senderId` 和 `chatId`；日志不输出正文和密钥。把需要的标识填入白名单后关闭该选项，再停止独立入口。
+
+在个人 `.env` 中补充：
+
+```dotenv
+CHAT_BOT_WORKSPACE_ID=DSH中已注册的工作区ID
+QQ_ALLOWED_USER_IDS=用户OpenID一,用户OpenID二
+QQ_ALLOWED_GROUP_IDS=群OpenID
+QQ_ADMIN_USER_IDS=群管理员的事件OpenID
+QQ_GROUP_SESSION_MODE=shared
+CHAT_BOT_PRESET_ID=
+CHAT_BOT_TIMEOUT_MS=120000
+CHAT_BOT_INTERACTION_TIMEOUT_MS=300000
+CHAT_BOT_RECOVERY_INTERVAL_MS=5000
+QQ_REPLY_TTL_MS=240000
+```
+
+`CHAT_BOT_WORKSPACE_ID` 是宿主工作区的注册 ID，不是目录路径。用户、群标识取自真实平台事件，不使用 QQ 号、昵称或群名；白名单用逗号或空白分隔，不支持通配符。用户白名单是启动必需项，群白名单为空时仅开放获授权私聊。群消息必须同时通过用户与群两项授权。
+
+同一人在私聊和群里的标识可能不同，请分别采集事件中实际出现的 `senderId`，不要依据昵称自动关联。
+
+| `QQ_GROUP_SESSION_MODE` | 行为 |
+| --- | --- |
+| `shared`（默认） | 同一 Bot、工作区、群和话题共享一个活动 Session；群消息附带发送者标识。 |
+| `per-user` | 在上述路线中再加入发送者标识，同一群中每人分别保持上下文。答案仍发在原群。 |
+
+私聊不受群策略切换影响。绑定键包含工作区、平台、Bot AppID、聊天类型、聊天 ID、话题和成员范围；没有话题时统一为空字符串。切换群策略使用另一组绑定，切回原策略会复用它原有的 Session。不同绑定之间不会自动合并历史。已有绑定保留创建时实际使用的 Preset，修改 `CHAT_BOT_PRESET_ID` 只影响新建绑定；省略时使用宿主默认 Preset。
+
+绑定和任务保存至 `$DSH_HOME/plugins/dsh-chat-bot`（未设置 `DSH_HOME` 时为 `~/.dsh/plugins/dsh-chat-bot`）。`CHAT_BOT_ID` 默认 `default`，通过私有映射文件固定该逻辑 Bot 的 SQLite 位置；首次启动可关联原 AppID 数据库，后续增加渠道不改变位置。可用 `CHAT_BOT_DATA_DIR` 指定绝对路径。目录内含消息、结果和身份数据，按宿主私人数据保管；数据目录应随对应 `DSH_HOME` 使用。同一数据库只允许一个实例持有，异常退出后的进程锁会在确认原进程不存在后回收。
+
+重启后复用活动绑定。任务提交前保存创建意图和请求 ID；同一 QQ 消息使用稳定请求 ID，配置变化不会把原消息解释成新任务。原任务与提交时的 Session 固定关联。QQ 就绪后按 `CHAT_BOT_RECOVERY_INTERVAL_MS` 扫描原任务，查询状态并继续跟踪结果，不重新提交模型任务。待发送结果会原路恢复，已发送和发送结果未知的记录不会自动重发；进程退出时处于“正在发送”的记录在重启后转为未知。
+
+每条消息前台最多等待 120 秒，可将 `CHAT_BOT_TIMEOUT_MS` 调为 1000～600000 毫秒。超时后后台继续查询；超时和插件卸载本身不等于停止宿主任务。长回复超过 1800 个 Unicode 字符时发送节选及 DSH 会话 ID，完整内容仍保存在宿主。
+
+恢复只使用原聊天的被动回复地址和消息 ID，不自动转为主动推送。`QQ_REPLY_TTL_MS` 是本地时效预算，默认 240000 毫秒，可设置 1000～300000；实际有效性仍由 QQ 平台决定。上下文过期、历史记录缺少回复地址、当前授权撤销或路由策略不匹配时，不自动发送。用户可在原聊天发 `/result`，用新消息取回自己有权读取的结果。有效交互回答和停止命令会刷新该任务的回复地址，最终结果仍回到同一个聊天。
+
+### 多渠道装配与授权
+
+保留原 QQ 环境变量即可沿用现有部署。需要多个账号时，设置 `CHAT_BOT_CHANNELS` 为 JSON 数组，每项分别声明 `platform`、`accountId`、用户/群白名单、管理员、群策略与可选操作权限。QQ 的 `secretEnv` 指向保存密钥的环境变量名；微信需要实际客户端工厂。完整示例见 [.env.example](./.env.example)。设置数组后以数组为准，`[]` 表示停用全部渠道。
+
+所有渠道均检查注册来源与账号身份。私聊通过当前账号的用户白名单，群聊还须通过群白名单；两个平台相同的用户 ID 文本不会互相授权。未配置 `permissions` 时使用基础业务权限，显式数组则仅授予其中的权限。共享群开启新会话需要管理员；查询、停止和回答交互始终核对原聊天及任务提交者。入口、业务操作、恢复发送分别检查当前权限。
+
+`createBot`（包入口 `dsh-chat-bot/runtime`）可注入渠道、后端和存储，自行运行统一核心；`startDshBot` 装配具体 DSH 和 SQLite。DSH 插件入口支持 `botChannelFactories`、`weixinClientFactory`、`botCommands`，以及可选的 `botFileStore`、`dshFileBridge` 服务。多个渠道共用一套调度、去重和恢复循环，单独启用微信无需填写 QQ 凭据。
+
+### 注册命令与长期记忆
+
+默认命令前缀为 `/`。例如在 `.env` 中设置 `CHAT_BOT_COMMAND_PREFIXES='/,\'` 可同时使用 `/new` 和 `\new`。`CHAT_BOT_COMMANDS` 可以按稳定命令 ID 调整名称、别名或停用；解析、帮助、权限和调度均使用同一个注册表。未知命令返回提示，重复前缀如 `//new` 则把 `/new` 当普通文本交给模型。
+
+新增业务命令通过注册定义接入，例如：
+
+```ts
+import type { CommandDefinition, CommandContext } from 'dsh-chat-bot/core'
+
+const ping: CommandDefinition<CommandContext> = {
+  id: 'tools.ping', name: 'ping', aliases: ['pong'],
+  description: '检查机器人连接', permissions: ['help.read'],
+  execution: 'control', execute: () => 'PONG',
+}
+```
+
+将定义放入 `createBot` / `startDshBot` 的 `commands` 选项，或由 DSH 的 `botCommands` 服务提供。启动后注册表冻结；修改命令实现或注册配置后重启实例。命令使用受授权保护的核心服务，不直接操作平台 SDK、SQL 或宿主 Agent。
+
+长期记忆默认启用，仅通过显式命令保存。`/remember 内容` 写入当前空间；私聊也可指定 `me`，群聊指定 `here`，显式授权的共享空间使用 `shared:空间ID`。`/memory` 列出可见条目，`/forget 记忆ID` 停止后续检索。群空间写入和删除需要配置管理员；跨聊天共享需在 `CHAT_BOT_MEMORY_GRANTS` 中逐账号、聊天和可选用户声明 read/write 授权。
+
+私聊记忆不进入群，QQ 与同名微信用户的个人记忆不合并。`/new` 保留记忆和旧历史；`/forget` 不会擦除已进入 DSH 历史的引用，需要干净上下文时另开会话。资料以带来源的参考数据交给目标回合，不作为系统授权。默认最多选取 5 条、4096 UTF-8 字节，可通过 `CHAT_BOT_MEMORY_MAX_ITEMS`、`CHAT_BOT_MEMORY_MAX_BYTES` 调整；这与模型的 token 窗口分别管理。
+
+### 会话与任务命令
+
+命令只对当前工作区、机器人、聊天及成员范围生效，每次重新检查白名单和任务提交者。任务 ID 可以使用 `/status` 显示的 12 位末尾标识，也可使用完整请求 ID；不唯一时须提供完整 ID。省略任务 ID 时定位当前范围中本人最近的任务。共享群管理员可以开启新会话，查询、停止及回答交互仍只限任务提交者。
+
+| 命令 | 行为 |
+| --- | --- |
+| `/help` | 显示命令用法。 |
+| `/new` | 下条普通消息创建新 Session，保留旧历史。运行、排队或待发送消息尚未收尾时拒绝切换。共享群需要 `QQ_ADMIN_USER_IDS`，私聊和按成员模式只切换自己的绑定。 |
+| `/status [任务ID]` | 查询本人任务的排队、运行、等待、完成、取消或失败状态。 |
+| `/stop [任务ID]` | 停止指定任务；运行中的任务在同步核对实时回合后取消，排队任务按自己的输入项移除，旧任务不会停止后来的回合。 |
+| `/result [任务ID]` | 用当前消息取回已生成的结果，适用于超时、回复过期或发送结果未知的情况，不重新执行任务。 |
+| `/approve 交互ID`、`/deny 交互ID` | 对指定的有效审批作一次性同意或拒绝。 |
+| `/input 交互ID 回答` | 回答指定问题；多问题使用 JSON 对象，例如 `{"name":"Alice","choice":["A","B"]}`。选项必须使用提示中的原标签。 |
+| `/remember [me\|here\|shared:空间ID] 内容` | 显式保存当前有权修改空间中的记忆。 |
+| `/memory [list]` | 列出当前可见记忆及其 ID。 |
+| `/forget 记忆ID` | 删除当前有权修改的记忆，停止后续检索。 |
+
+`/status`、`/stop` 和交互回答绕过普通任务队列，因此任务等待模型或人工输入时仍可处理。`/new` 的切换和命令回执持久化；消息重投不会再次切换或把旧停止请求作用于新任务。中断的控制命令不会在启动时自动重放。
+
+### 宿主交互与恢复边界
+
+插件只接管由自己提交的当前回合。宿主的 `never` 审批策略仍直接拒绝；其他宿主会话继续使用原应答者。本项目交互 ID 绑定到实际的宿主审批或问题回调，可取得宿主 call ID 时一并保存。并行交互各有独立 ID，回答需要匹配原任务、原聊天、提交者、类型和有效期。输入按问题 ID 校验完整性，权限问题只接受给定选项；拒绝、取消和过期不会变成批准。
+
+`CHAT_BOT_INTERACTION_TIMEOUT_MS` 默认 300000 毫秒，可设置 1000～3600000。timed 问题会持有宿主等待声明，直到回答、业务取消或本地有效期结束。超过 1000 个 Unicode 字符、无法在一条提示中完整展示的交互会拒绝处理，不以截断的权限说明请求批准。
+
+待回答的宿主 Promise 不能跨进程保存。插件卸载会撤销持有的交互，重启后的旧交互标记为失效，旧 `/approve` 或 `/input` 不会重新授权。任务仍按原回合核对状态；可恢复的结果自动回传，失效交互需重新发起。旧数据库会自动升级，原绑定和任务保留；旧记录没有可验证的回复地址时使用 `/result` 取回。
+
+模型窗口与自动压缩由宿主和所选 Preset 管理；固定版本内置的 `standard`、`minimal` 等 Preset 已包含压缩能力，自定义 Preset 需自行确认。多话题群可使用按成员模式减少上下文混杂，按话题路由留待后续。不同 Session 分开聊天历史，共用工作区文件或记忆服务的权限需另外控制。
+
+### 微信渠道接口
+
+微信契约及适配器由 `dsh-chat-bot/weixin` 导出：
+
+```ts
+import { createWeixinAdapter, type WeixinClient } from 'dsh-chat-bot/weixin'
+```
+
+| 类型 | 约定 |
+| --- | --- |
+| `WeixinConfig` | 保存已绑定账号的 `botId`、`baseURL` 和个人凭据引用 `tokenRef`。 |
+| `WeixinReplyTarget` | 保留目标用户及入站 `contextToken`，供原路回复使用。 |
+| `WeixinTextMessage` | 统一私聊文字、发送者、原消息 ID 和回复上下文。 |
+| `WeixinClient` | 持续接收消息的 `listen`、回复文字的 `sendText`，均接收 `AbortSignal`；可提供原生 `canReply` 有效性检查。 |
+| `createWeixinAdapter` | 已实现，将已登录的客户端接入公共 `ChannelAdapter`，跟踪就绪与在途回调。 |
+
+这些接口是本项目的适配契约。实际客户端处理登录、鉴权、轮询、重连和平台响应校验，适配器将事件转换为 `platform: 'weixin'` 的 `Delivery`。协议 token 保留在私有回复上下文中，不传给模型或通用日志。只有提供上下文仓储，并明确设置本地回复预算或原生有效性检查时，才开放跨进程回复恢复；否则仅支持在线原消息回复。
+
+当前适配器范围为私聊文字。通过 `WEIXIN_BOT_ID`、`WEIXIN_BOT_BASE_URL`、`WEIXIN_BOT_TOKEN_REF`、`WEIXIN_ALLOWED_USER_IDS` 配置账号，或使用 `CHAT_BOT_CHANNELS`；DSH 入口还须注入 `weixinClientFactory` 或对应的 `botChannelFactories` 工厂。只填写环境变量不会产生真实微信连接，群聊和其他消息类型待所选协议接入。
+
+### 文件接口与接入边界
+
+已预留并接通可注入的文件接口；当前内置 QQ 接入和微信文字客户端仍不提供真实文件上传下载、PDF 解析或平台文件发送。进入核心的标准化附件在缺少实现时会被明确拒绝，避免把“翻译这个 PDF”仅作为文字提交给模型；QQ 原始文件事件的识别仍须由后续渠道实现。测试使用内存文件、文件桥和模拟发送验证扩展链路，不能作为真实 PDF 翻译验收。
+
+| 接口/字段 | 职责与接入位置 |
+| --- | --- |
+| `FileRef` / `ChatMessage.attachments` | 使用托管文件 ID 关联输入附件，正文允许为空；消息不保存平台下载凭据或本机路径。 |
+| `FileStore` | 实现 get/put/open/delete；私有持久化元数据和内容，按幂等键去重，校验实际格式、长度，失败清理和失效处理。 |
+| `FileService` / `FileIngress` | 在接收、读取和发送前检查当前授权及文件归属，检查数量、大小、类型和有效期。 |
+| `BackendGateway.fileSupport` / `SubmitTaskRequest.inputFiles` | 声明后端输入/输出能力及可接收类型；只有经过核心授权的元数据才能交给后端。 |
+| `DshFileBridge` | prepareInputs 暂存或提取输入，返回宿主文本块；collectOutputs 把结果登记为当前任务的托管文件。两者按请求 ID 幂等。 |
+| `TaskOutcome.files` / `ReplyContent.files` | 返回文件结果，可与文字同时存在，持久化文件引用而非二进制。 |
+| `ChannelAdapter.sendFiles` / `FileTransfer` | 平台实现文件发送；核心提供描述及受授权保护的 open 流，不把任意 URL/路径当作可下载文件。 |
+
+类型和 FileService 从 `dsh-chat-bot/core` 导出，DshFileBridge 从 `dsh-chat-bot/runtime` 导出。程序装配时向 createBot 注入 fileStore；向 startDshBot 注入 fileStore 和 dshFiles。DSH 插件可提供 botFileStore、dshFileBridge 服务。
+
+渠道工厂的 context.files.receive 是入站文件入口，只可在监听启动后调用。先构造真实账号、聊天、发送者与消息身份，传入附件名称、类型、稳定 sourceId 和按需读取的字节流，取得 FileRef 后放进消息 attachments。入口在读取流前鉴权；实际平台下载留在渠道层。当前系统命令不接收附件，文件作为普通任务提交。
+
+文件权限 file.write（接收）、file.read（读取/交给模型）、file.send（发回平台）、file.delete（删除）需在渠道 permissions 中显式授予，不包含在基础聊天权限内。程序配置可使用 `[...basicPermissions, ...filePermissions]`；JSON 配置须写出所需权限字符串，并保留需要的原有聊天权限。
+
+文件绑定逻辑 Bot、工作区、平台、账号、聊天/话题及所有者，群聊不自动向其他成员开放文件接口；输出还必须属于原请求。发到群里的文件依照平台规则对群成员可见，托管授权不控制已发送副本。此检查只约束托管文件接口，DSH 工作区内的系统文件访问仍由宿主工具与运行环境控制。不同 Session 不构成操作系统文件隔离。
+
+默认每次最多 8 个文件，单文件 20 MiB、总计 50 MiB。可用 CHAT_BOT_FILES JSON 配置 maxFiles、maxFileBytes、maxTotalBytes、allowedMediaTypes；这仅调整预算，不会自动安装文件实现。当前文件桥返回的文本块合计最多 65536 个 JSON UTF-8 字节；较大文件须由实际桥接实现分块或通过受控工具处理，不能无限填进 Prompt。
+
+结果文件发送前重新检查归属、有效期和权限。渠道不支持发送时给出明确文字提示，文件结果保持 blocked；发送结果不明记为 unknown，不自动重发，用户可通过新消息 /result 取回。文字与文件不是平台原子操作，文字成功后文件失败时整组记为 unknown。元数据临时不可读时保留待发送状态，等待恢复扫描。
+
+文件正文及元数据的长期保存由 FileStore 实现负责，注入方管理其生命周期；SQLite 仅保存输入描述、作用域和结果引用，现有 schema v3 的可选 JSON 字段兼容旧任务。模型给出的任意文件路径/URL 不会自动成为可发送文件，实际桥须登记并验证产物。
+
+### 模型配置
+
+模型 API 由每个人自己的 DSH 环境管理。开发者可以选择 DeepSeek 官方 API 或第三方中转平台，插件通过 `DshGateway` 的会话切面使用宿主，渠道适配器不分别实现厂商鉴权。
+
+使用内置 DeepSeek 提供商时，在 DSH 的“设置 → 模型”填写密钥并选择模型。使用第三方平台时，添加“自定义模型 API”，按平台文档填写协议、基础地址、精确模型 ID 和密钥；不能仅替换密钥而沿用另一平台的协议和地址。
+
+仓库提供两个模板：
+
+- `config/dsh-home.env.example`：密钥变量示例，可用于个人 `DSH_HOME` 下的 `.env`，也可由启动环境直接注入。中转示例引用 `CHAT_BOT_MODEL_API_KEY`，官方提供商使用 `DEEPSEEK_API_KEY`。
+- `config/dsh-models.example.patch.yml`：第三方 OpenAI Chat Completions 提供商示例。复制为 `config/dsh-models.local.patch.yml`，修改地址和模型 ID，再加载个人副本。
+
+```sh
+dsh web --patch config/dsh-models.local.patch.yml
+```
+
+该模板只展示一种协议；使用 Responses、Anthropic Messages 或 Gemini 接口时，应选择平台实际支持的协议。已有其他提供商配置时，应通过设置页合并，或在个人 patch 中保留同一条目的其他配置。不要直接覆盖别人使用中的配置。模板不含真实密钥，也不会自动加载。
+
+配置模型后还需在 DSH 中选择它。插件创建的 Session 使用宿主默认或 Preset 配置的模型；可在该 Session 中检查实际选择。独立 `npm start` 入口仍使用 echo。
+
+### CFFF 校园 DeepSeek
+
+仓库提供 `config/dsh-models.cfff.example.patch.yml`，按校园平台说明配置自定义提供商：
+
+| 字段 | 值 |
+| --- | --- |
+| 提供商 ID | `cfff-deepseek` |
+| 显示名称 | `CFFF-DeepSeek` |
+| API 协议 | OpenAI Chat Completions，配置值为 `openai-completions` |
+| Base URL | `http://console.cfff.fudan.edu.cn/token/v1` |
+| 模型 ID | `deepseek-v4-flash` |
+| 上下文窗口 | `132096` tokens（按当前校园路由返回的限制配置） |
+| 最大输出 | `8192` tokens |
+| 密钥引用 | `CFFF_DEEPSEEK_API_KEY` |
+
+将个人密钥配置到启动环境，或填入个人 `DSH_HOME` 下的 `.env`：
+
+```dotenv
+CFFF_DEEPSEEK_API_KEY=自己的校园平台密钥
+```
+
+随后从项目根目录启动 DSH：
+
+```sh
+dsh web --patch config/dsh-models.cfff.example.patch.yml
+```
+
+在模型选择器中选择 `CFFF-DeepSeek` 下的 `DeepSeek V4 Flash（CFFF）`。也可以在 DSH 的“自定义模型 API”页面填写表中的协议、地址和模型 ID，并在该页面保存个人密钥。
+
+模型 ID 使用 `deepseek-v4-flash`，不附加空格或模型文件路径。Base URL 保留 `/token/v1`，不手动附加 `/chat/completions`。若校园平台要求启用上游路由，需要按平台说明完成；本示例只配置 DSH 端，不会替平台开启路由。
+
+示例显式限定窗口和输出预算。输入与最大输出之和需要小于路由的总窗口；沿用模型目录中较大的默认输出预算，会使普通 DSH 提示也因超出上下文窗口而被拒绝。校园路由的额度变化时，应同步调整这两个值。
+
+发起模型请求的是 DSH 所在机器，该机器需要具备校园网访问条件。个人电脑能访问校园网，不代表另一台远程服务器也能访问。配置变化时可复制为 `config/dsh-models.cfff.local.patch.yml` 再修改，个人副本已被忽略；真实密钥不写入 YAML 或仓库。
+
+该示例配置的是 DSH 宿主模型。再完成上面的工作区、授权和群策略配置，以 DSH 插件模式运行即可使用该模型执行 QQ 任务。
+
+### 配置加载约定
+
+- `npm start` 通过 Node.js 的 `--env-file-if-exists=.env` 加载项目 `.env`。
+- 插件自身只读取 `process.env`。选定版本的 DSH 启动器会加载普通环境变量，优先级为：继承的进程环境、启动工作目录的 `.env`、`DSH_HOME` 下的 `.env`。从项目根目录启动宿主时，项目 QQ 配置可以由启动器加载。
+- 宿主将所有 `DSH_*` 名称视为启动变量，只允许由进程环境提供。因此插件在 `.env` 中使用 `CHAT_BOT_*`。旧 `DSH_BOT_*` 名称仍兼容从进程环境传入；迁移旧 `.env` 时，将其前缀改为 `CHAT_BOT_`。
+- `DSH_HOME`、`PATH` 等启动变量应在进程环境中设置，不写入上述环境文件；Web 端口使用 `--port` 参数指定。
+- 项目的 `.env` 用于个人 QQ 配置；DSH 凭据设置或个人宿主环境用于模型密钥，避免多处重复设置导致覆盖。
+
+## 启动与联调
+
+QQ 应用需要先在 [QQ 开放平台](https://q.qq.com/) 创建，并具备所用场景的权限。连接协议和凭据说明见 [腾讯 SDK 使用指南](https://github.com/tencent-connect/qqbot-nodejs/blob/main/USAGE.md)。
+
+独立运行用于验证 QQ 文字收发，填写个人 `.env` 后执行：
+
+```sh
+npm run build
+npm start
+```
+
+看到“QQ 机器人已就绪，正在监听文本消息。”后，向机器人私聊发送文字，或在允许使用的群里 @ 它，预期得到“收到：原文”。Ctrl+C 停止连接。
+
+作为 DSH 插件运行时，先安装固定版本宿主和插件管理工具：
+
+```sh
+npm install --global @deepseek-ai/dsh@0.2.2-rc.5 pnpm@11.28.5
+npm run build
+dsh plugin --profile web add "link:PROJECT_PATH"
+dsh web
+```
+
+`PROJECT_PATH` 是占位符，替换为本地项目的绝对路径。命令从项目根目录执行；宿主读取凭据后加载 `dist/index.js`，等待 `sessionController`、`workspaceRegistry`、`agents` 就绪，再调用 `apply(ctx)`。请先完成 DSH 文字闭环配置。pnpm 只供 DSH 管理 profile 依赖，本项目自身仍使用 npm 和 `package-lock.json`。同一个 QQ 应用不要同时运行独立入口和 DSH 插件入口。
+
+修改源码后重新编译；需要时重启 DSH 以加载新的构建产物。Web 访问地址以启动日志为准。服务器无需图形界面，可以使用 `dsh web --no-open`；多人联调时为各自实例指定不同端口。
+
+## DSH 网关接口
+
+核心的 `BackendGateway` 位于 `src/core/ports/backend.ts`。旧 `DshGateway` 名称与 `src/host/dsh-gateway.ts` 保留兼容导出：
+
+```ts
+import type { DshGateway } from 'dsh-chat-bot/gateway'
+```
+
+这是本项目的适配契约，不是 DSH 官方 SDK 的方法声明。`DshHostGateway` 已实现完整 `DshGateway`，由运行入口创建实例，连同宿主控制与交互桥接注入处理器。`DshMessageGateway` 保留为纯消息切面的类型别名。渠道和业务模块不依赖厂商模型 SDK。
+
+| 方法 | 项目约定 |
+| --- | --- |
+| `createSession` | 已实现，调用宿主 `create`，持久化期望 ID 和实际返回的 Preset。 |
+| `submitTask` | 校验路线与工作区，调用带稳定 `requestId` 的 `prompt`；保存原文与解析后输入，将授权资料作为带来源的参考数据注入。 |
+| `getTask` | 已实现，按请求的 `source.rpcId` 定位真实 turn，结合该 turn 的结束事件判断状态。 |
+| `waitForTask` | 已实现，使用宿主 `wait` 分段等待，再读取对应回合结果；只提取最终文字，排除推理与工具内容。 |
+| `isSessionBusy` | 查询会话是否仍有运行、排队或等待的工作，作为切换前的检查。 |
+| `cancelTask` | 按原请求定位，实时回合校验和 Agent 取消之间不让出事件循环；排队任务按具体输入 ID 移除。 |
+| `respondToInteraction` | 向有效交互绑定的宿主回调提交一次性决定或结构化答案。 |
+
+所有操作接收 `AbortSignal`。取消一次等待不等于停止宿主任务，停止必须显式调用 `cancelTask`。提交结果不明时，依据稳定请求 ID 核实已有回合，不盲目重投。网关实现还须检查原消息与会话的平台、Bot 和聊天一致；上层处理器在提交、查询、停止和回答交互前检查用户权限及任务归属。
+
+当前 QQ 的 `botId` 使用 AppID。会话和投递键必须包含 Bot 标识，不能因为两个开发者使用相同测试文本，就把不同机器人的消息或历史合并。参考资料中的空间和条目 ID 用于检查可见范围，不能替代授权判断。
+
+当前插件调用流程为：
+
+```text
+渠道适配器 → BotRuntime → BotApplication → 核心服务 → BackendGateway → DSH
+                             ↓
+                         outbox → 当前授权与回复检查 → 原渠道账号
+```
+
+宿主 `prompt` 只确认入队，不返回答案或本项目的 `runId`。`runId` 使用插件的稳定请求 ID，实际宿主 turn 另行持久化；不能把最新一条 assistant 消息直接当作本次结果。停止和回答前均核对具体回合，读取状态与控制操作分开记录。
+
+## 现有实例升级
+
+1. 等运行任务收尾，停止使用同一渠道账号的旧监听实例；不要让新旧程序同时连接一个 QQ 应用。
+2. 对停止后的 Bot 数据目录和对应 DSH 状态做一致性备份，再编译并启动新版。SQLite 升级到 v3，沿用原绑定、请求 ID、任务和发送状态；逻辑 Bot 映射一旦建立，增加渠道不会搬动数据库。
+3. 核对原 Session、任务与 outbox。旧任务只查询原回合，已发送和发送未知的结果不会自动重发。用一条新消息验证模型完成及平台发送成功。
+4. 旧程序不能直接打开 v3 数据。需要回退时，停止新版并恢复匹配的备份；新版已接收新业务后，不直接覆盖数据库丢弃新增任务或发送记录，应先保存并核对新增状态。
+
+## 开发与验收
+
+修改公共接口前先约定类型和行为；接口变更在同一个 PR 中更新调用方、示例和说明。
+
+功能在各自分支开发，通过 PR 合并。新增或升级依赖时由该 PR 同时更新版本清单和锁文件，其他人拉取后运行 `npm ci`。不要为个人 API 地址、模型 ID 或 Bot AppID 修改共享源代码。
+
+CI 在 push 和 pull request 时分别使用 Linux、Windows 执行 `npm ci` 和 `npm run check`，npm 版本从项目声明读取。基础检查不注入真实密钥，不连接 QQ 或付费模型；真实网络联调单独进行。
+
+日常开发使用模拟 QQ 客户端及按固定宿主协议实现的测试替身，验证会话隔离、队列、重启、提交不确定和发送不确定状态。真实模型验收固定一套模型配置，检查任务状态、工具调用和回复归属，不要求不同模型生成相同措辞。发布前由指定联调环境验证 QQ 私聊、群 @、断线恢复及目标 DSH 版本的插件加载和卸载。
+
+安装宿主后可运行 `npm run build`，再执行 `npm run check:host -- /absolute/path/to/node_modules/@deepseek-ai/dsh`。该检查在临时 `DSH_HOME` 中启动固定版本宿主，监听随机本地端口，使用内存模型，验证加载卸载、多轮历史、会话切换、任务控制、原生交互、数据库恢复，以及无 QQ 的微信装配、扩展命令、记忆注入和可选文件桥；结束后清理数据。无需 QQ 或模型凭据，不发起外部模型请求。普通 `npm run check` 与 CI 不依赖全局宿主。
+
+自动化检查覆盖分层依赖、多渠道授权、注册命令、记忆隔离与引用、双渠道调度、微信回复恢复及旧 SQLite 兼容。真实 QQ→DSH→QQ 验收需同时确认对应回合 `completed` 和结果 outbox `sent`；仅发送错误提示不能算模型成功。真实微信登录与网络收发单独验收。

@@ -1,0 +1,314 @@
+import { DatabaseSync } from 'node:sqlite'
+import { mkdirSync, chmodSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { BotError } from '../core/errors.js'
+
+export type { SessionBinding, TaskRecord, InputQuestion, InteractionRecord, CommandRecord, OutboxRecord } from '../core/ports/repositories.js'
+import type { BotRepository, SessionBinding, TaskRecord, InteractionRecord, CommandRecord, OutboxRecord, EventRecord, MemoryItem, ReplyContextRecord } from '../core/ports/repositories.js'
+
+/** 一个数据库由一个 Bot 实例持有；SQLite 事务保护创建意图与请求记录。 */
+export class BotStore implements BotRepository {
+  private readonly db: DatabaseSync
+  private readonly owner = randomUUID()
+  private closed = false
+
+  constructor(path: string) {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    this.db = new DatabaseSync(path)
+    try {
+      chmodSync(path, 0o600)
+      this.db.exec(`
+        PRAGMA busy_timeout = 5000;
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = FULL;
+        CREATE TABLE IF NOT EXISTS metadata (version INTEGER NOT NULL);
+        INSERT INTO metadata SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM metadata);
+        CREATE TABLE IF NOT EXISTS runtime_lock (id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER NOT NULL, owner TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS bindings (key TEXT PRIMARY KEY, session_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS requests_session ON requests(session_id);
+      `)
+      const version = this.db.prepare('SELECT version FROM metadata').get()
+      if (![1, 2, 3].includes(Number(version?.version))) throw new BotError('STORE_VERSION', '机器人数据版本不兼容，请检查部署版本。')
+      this.db.exec('BEGIN IMMEDIATE')
+      const lock = this.db.prepare('SELECT pid FROM runtime_lock WHERE id = 1').get()
+      if (lock) {
+        let alive = true
+        try { process.kill(Number(lock.pid), 0) } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') alive = false
+        }
+        if (alive) throw new BotError('STORE_BUSY', '已有机器人实例使用此数据目录，请先停止该实例。')
+      }
+      this.db.prepare('INSERT OR REPLACE INTO runtime_lock VALUES (1, ?, ?)').run(process.pid, this.owner)
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS binding_history (session_id TEXT PRIMARY KEY, key TEXT NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS resets (id TEXT PRIMARY KEY, key TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS interactions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS interactions_task ON interactions(task_id);
+        CREATE TABLE IF NOT EXISTS outbox (id TEXT PRIMARY KEY, task_id TEXT, state TEXT NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS outbox_state ON outbox(state);
+      `)
+      if (Number(version?.version) === 1) {
+        for (const row of this.db.prepare('SELECT data FROM requests').all()) {
+          const task = JSON.parse(String(row.data)) as TaskRecord
+          if (!task.reply) continue
+          this.enqueueOutbox({
+            id: task.requestId + (task.phase === 'finished' ? ':result' : ':legacy-notice'), taskId: task.requestId,
+            routeKey: task.routeKey, message: task.message, address: task.replyAddress, text: task.reply.text,
+            kind: task.phase === 'finished' ? 'result' : 'notice', state: task.reply.state,
+          })
+        }
+        this.db.exec('UPDATE metadata SET version = 2')
+      }
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS bot_identity (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, deleted INTEGER NOT NULL, data TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS memories_scope ON memories(scope, deleted);
+        CREATE TABLE IF NOT EXISTS reply_contexts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+      `)
+      if (Number(version?.version) < 3) {
+        for (const row of this.db.prepare('SELECT data FROM requests').all()) {
+          const task = JSON.parse(String(row.data)) as TaskRecord
+          this.admitEvent({ id: task.requestId, message: task.message, kind: 'task', inputText: task.inputText })
+        }
+        for (const row of this.db.prepare('SELECT data FROM commands').all()) {
+          const command = JSON.parse(String(row.data)) as CommandRecord
+          this.admitEvent({ id: command.id, message: command.message, kind: 'command', commandId: command.commandId, args: command.args })
+        }
+        this.db.exec('UPDATE metadata SET version = 3')
+      }
+      let sendingCursor: string | undefined
+      for (;;) {
+        const batch = this.outboxWithState('sending', sendingCursor)
+        if (!batch.length) break
+        for (const item of batch) this.saveOutbox({ ...item, state: 'unknown' })
+        sendingCursor = batch.at(-1)!.id
+      }
+      for (const row of this.db.prepare('SELECT data FROM interactions').all()) {
+        const interaction = JSON.parse(String(row.data)) as InteractionRecord
+        if (interaction.state === 'pending') this.saveInteraction({ ...interaction, state: 'lost' })
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK')
+      this.db.close()
+      throw error
+    }
+  }
+
+  getBinding(key: string): SessionBinding | undefined {
+    const row = this.db.prepare('SELECT data FROM bindings WHERE key = ?').get(key)
+    return row ? JSON.parse(String(row.data)) as SessionBinding : undefined
+  }
+
+  saveBinding(binding: SessionBinding): void {
+    this.transaction(() => {
+      const previous = this.getBinding(binding.key)
+      if (previous && previous.session.sessionId !== binding.session.sessionId) this.archiveBinding(previous)
+      this.db.prepare(`INSERT INTO bindings VALUES (?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET session_id = excluded.session_id, data = excluded.data`)
+        .run(binding.key, binding.session.sessionId, JSON.stringify(binding))
+    })
+  }
+
+  transaction<T>(operation: () => T): T {
+    if (this.db.isTransaction) return operation()
+    this.db.exec('BEGIN IMMEDIATE')
+    try { const value = operation(); this.db.exec('COMMIT'); return value }
+    catch (error) { this.db.exec('ROLLBACK'); throw error }
+  }
+
+  private archiveBinding(binding: SessionBinding): void {
+    this.db.prepare('INSERT OR IGNORE INTO binding_history VALUES (?, ?, ?)')
+      .run(binding.session.sessionId, binding.key, JSON.stringify(binding))
+  }
+
+  resetBinding(key: string, requestId: string): void {
+    this.transaction(() => {
+      if (this.db.prepare('SELECT id FROM resets WHERE id = ?').get(requestId)) return
+      const binding = this.getBinding(key)
+      if (binding) {
+        this.archiveBinding(binding)
+        this.saveBinding({ ...binding, state: 'reset', generation: (binding.generation ?? 1) + 1 })
+      }
+      this.db.prepare('INSERT INTO resets VALUES (?, ?)').run(requestId, key)
+    })
+  }
+
+  bindingHistory(key: string): SessionBinding[] {
+    return this.db.prepare('SELECT data FROM binding_history WHERE key = ?').all(key)
+      .map(row => JSON.parse(String(row.data)) as SessionBinding)
+  }
+
+  getTask(requestId: string): TaskRecord | undefined {
+    const row = this.db.prepare('SELECT data FROM requests WHERE id = ?').get(requestId)
+    return row ? JSON.parse(String(row.data)) as TaskRecord : undefined
+  }
+
+  saveTask(record: TaskRecord): void {
+    this.db.prepare(`INSERT INTO requests VALUES (?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET data = excluded.data`)
+      .run(record.requestId, record.session.sessionId, JSON.stringify(record))
+  }
+
+  pendingTasksForSession(sessionId: string): TaskRecord[] {
+    return this.db.prepare("SELECT data FROM requests WHERE session_id = ? AND json_extract(data, '$.phase') != 'finished'").all(sessionId)
+      .map(row => JSON.parse(String(row.data)) as TaskRecord)
+  }
+
+  tasksForRoute(key: string): TaskRecord[] {
+    return this.db.prepare("SELECT data FROM requests WHERE json_extract(data, '$.routeKey') = ? ORDER BY rowid DESC")
+      .all(key).map(row => JSON.parse(String(row.data)) as TaskRecord)
+  }
+
+  recoverableTasks(): TaskRecord[] {
+    return this.db.prepare(`SELECT data FROM requests WHERE json_extract(data, '$.phase') != 'finished'
+      OR NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.id = requests.id || ':result')`)
+      .all().map(row => JSON.parse(String(row.data)) as TaskRecord)
+  }
+
+  getInteraction(id: string): InteractionRecord | undefined {
+    const row = this.db.prepare('SELECT data FROM interactions WHERE id = ?').get(id)
+    return row ? JSON.parse(String(row.data)) as InteractionRecord : undefined
+  }
+
+  saveInteraction(value: InteractionRecord): void {
+    this.db.prepare('INSERT INTO interactions VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
+      .run(value.id, value.taskId, JSON.stringify(value))
+  }
+
+  interactionsForTask(taskId: string): InteractionRecord[] {
+    return this.db.prepare('SELECT data FROM interactions WHERE task_id = ? ORDER BY rowid').all(taskId)
+      .map(row => JSON.parse(String(row.data)) as InteractionRecord)
+  }
+
+  getCommand(id: string): CommandRecord | undefined {
+    const row = this.db.prepare('SELECT data FROM commands WHERE id = ?').get(id)
+    return row ? JSON.parse(String(row.data)) as CommandRecord : undefined
+  }
+
+  saveCommand(command: CommandRecord): void {
+    this.db.prepare('INSERT INTO commands VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data')
+      .run(command.id, JSON.stringify(command))
+  }
+
+  interruptedCommands(): CommandRecord[] {
+    return this.db.prepare("SELECT data FROM commands WHERE json_extract(data, '$.phase') = 'pending'").all()
+      .map(row => JSON.parse(String(row.data)) as CommandRecord)
+  }
+
+  enqueueOutbox(value: OutboxRecord): OutboxRecord {
+    this.db.prepare('INSERT OR IGNORE INTO outbox VALUES (?, ?, ?, ?)')
+      .run(value.id, value.taskId ?? null, value.state, JSON.stringify(value))
+    return this.getOutbox(value.id)!
+  }
+
+  getOutbox(id: string): OutboxRecord | undefined {
+    const row = this.db.prepare('SELECT data FROM outbox WHERE id = ?').get(id)
+    return row ? JSON.parse(String(row.data)) as OutboxRecord : undefined
+  }
+
+  private saveOutbox(value: OutboxRecord): void {
+    this.db.prepare('UPDATE outbox SET state = ?, data = ? WHERE id = ?').run(value.state, JSON.stringify(value), value.id)
+    if (value.taskId) {
+      const task = this.getTask(value.taskId)
+      if (task && ['ready', 'sending', 'sent', 'unknown'].includes(value.state)) {
+        this.saveTask({ ...task, reply: { text: value.text, state: value.state as 'ready' | 'sending' | 'sent' | 'unknown' } })
+      }
+    }
+  }
+
+  outboxWithState(state: OutboxRecord['state'], afterId?: string): OutboxRecord[] {
+    return this.db.prepare('SELECT data FROM outbox WHERE state = ? AND rowid > COALESCE((SELECT rowid FROM outbox WHERE id = ?), 0) ORDER BY rowid LIMIT 100').all(state, afterId ?? null)
+      .map(row => JSON.parse(String(row.data)) as OutboxRecord)
+  }
+
+  hasPendingReplies(key: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM outbox WHERE state IN ('ready', 'sending') AND json_extract(data, '$.routeKey') = ? LIMIT 1").get(key)
+  }
+
+  setOutboxState(id: string, state: OutboxRecord['state']): void {
+    const item = this.getOutbox(id)
+    if (item) this.saveOutbox({ ...item, state })
+  }
+
+  claimOutbox(id: string): boolean {
+    return this.transaction(() => {
+      const item = this.getOutbox(id)
+      if (item?.state !== 'ready') return false
+      this.saveOutbox({ ...item, state: 'sending' })
+      return true
+    })
+  }
+
+  getEvent(id: string): EventRecord | undefined {
+    const row = this.db.prepare('SELECT data FROM events WHERE id = ?').get(id)
+    return row ? JSON.parse(String(row.data)) as EventRecord : undefined
+  }
+
+  admitEvent(value: EventRecord): EventRecord {
+    this.db.prepare('INSERT OR IGNORE INTO events VALUES (?, ?)').run(value.id, JSON.stringify(value))
+    return this.getEvent(value.id)!
+  }
+
+  getMemory(id: string): MemoryItem | undefined {
+    const row = this.db.prepare('SELECT data FROM memories WHERE id = ? AND deleted = 0').get(id)
+    return row ? JSON.parse(String(row.data)) as MemoryItem : undefined
+  }
+
+  memoriesForScopes(scopes: readonly string[]): MemoryItem[] {
+    const select = this.db.prepare('SELECT data FROM memories WHERE scope = ? AND deleted = 0 ORDER BY rowid DESC LIMIT 100')
+    return [...new Set(scopes)].flatMap(scope => select.all(scope).map(row => JSON.parse(String(row.data)) as MemoryItem))
+  }
+
+  putMemory(item: MemoryItem): MemoryItem {
+    this.db.prepare('INSERT OR IGNORE INTO memories VALUES (?, ?, 0, ?)').run(item.id, item.scope, JSON.stringify(item))
+    const saved = this.getMemory(item.id)
+    if (!saved || saved.scope !== item.scope || saved.text !== item.text || saved.sourceMessageId !== item.sourceMessageId) {
+      throw new BotError('MEMORY_CONFLICT', '记忆标识已用于其他内容。')
+    }
+    return saved
+  }
+
+  deleteMemory(id: string): void {
+    const item = this.getMemory(id)
+    if (item) this.db.prepare('UPDATE memories SET deleted = 1, data = ? WHERE id = ?').run(JSON.stringify({ ...item, deleted: true }), id)
+  }
+
+  putReplyContext(value: ReplyContextRecord): void {
+    const existing = this.getReplyContext(value.id)
+    if (existing && (existing.platform !== value.platform || existing.accountId !== value.accountId
+      || existing.chatId !== value.chatId || existing.messageId !== value.messageId)) {
+      throw new BotError('REPLY_MISMATCH', '回复上下文不属于原渠道账号或聊天。')
+    }
+    this.db.prepare('INSERT OR IGNORE INTO reply_contexts VALUES (?, ?)').run(value.id, JSON.stringify(value))
+  }
+
+  getReplyContext(id: string): ReplyContextRecord | undefined {
+    const row = this.db.prepare('SELECT data FROM reply_contexts WHERE id = ?').get(id)
+    return row ? JSON.parse(String(row.data)) as ReplyContextRecord : undefined
+  }
+
+  bindBotIdentity(botId: string, channels: readonly { platform: string; accountId: string }[]): void {
+    this.transaction(() => {
+      const row = this.db.prepare('SELECT data FROM bot_identity WHERE id = 1').get()
+      const previous = row ? JSON.parse(String(row.data)) as { botId: string; channels: typeof channels } : undefined
+      if (previous && previous.botId !== botId) throw new BotError('BOT_MISMATCH', '数据目录已绑定其他逻辑 Bot。')
+      const identities = new Map([...(previous?.channels ?? []), ...channels].map(value => [JSON.stringify([value.platform, value.accountId]), { platform: value.platform, accountId: value.accountId }]))
+      this.db.prepare('INSERT OR REPLACE INTO bot_identity VALUES (1, ?)').run(JSON.stringify({ botId, channels: [...identities.values()] }))
+    })
+  }
+
+  close(): void {
+    if (this.closed) return
+    this.closed = true
+    try {
+      this.db.prepare('DELETE FROM runtime_lock WHERE owner = ?').run(this.owner)
+    } finally {
+      this.db.close()
+    }
+  }
+}

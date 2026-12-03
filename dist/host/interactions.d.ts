@@ -1,0 +1,51 @@
+import type { InteractionRepository, InteractionRecord } from '../core/ports/repositories.js';
+import type { DshInteractionResponse } from './dsh-gateway.js';
+export interface HostAgent {
+    readonly id: string;
+    readonly session: {
+        readonly id: string;
+    };
+    readonly status: string;
+    readonly ctx?: {
+        get?(name: 'userQuestions'): HostQuestionWaiter | undefined;
+        readonly userQuestions?: HostQuestionWaiter;
+    };
+    cancel(cause: {
+        kind: 'user';
+    }, options: {
+        keepInbox: true;
+    }): void;
+}
+interface HostQuestionWaiter {
+    attachWait(agent: HostAgent, callId: string, signal: AbortSignal): AsyncIterable<unknown>;
+}
+export interface HostControlContext {
+    readonly agents: {
+        get(id: string): HostAgent | undefined;
+        turnBoundaryOf(session: HostAgent['session']): {
+            readonly openTurnStartSeq: number | null;
+            readonly lastTurn: number;
+        };
+    };
+    on(name: string, listener: (...args: unknown[]) => unknown, options?: {
+        prepend: boolean;
+    }): () => unknown;
+}
+/** 只接管本插件当前回合的请求，其他宿主会话继续交给原应答者。 */
+export declare class HostInteractions {
+    private readonly ctx;
+    private readonly store;
+    private readonly lifetime;
+    private readonly timeoutMs;
+    private readonly pending;
+    private readonly watchers;
+    private readonly disposers;
+    constructor(ctx: HostControlContext, store: InteractionRepository, lifetime: AbortSignal, timeoutMs?: number);
+    private taskFor;
+    private capture;
+    pendingFor(taskId: string): InteractionRecord[];
+    waitForPending(taskId: string, signal: AbortSignal): Promise<void>;
+    respond(taskId: string, response: DshInteractionResponse, signal: AbortSignal): void;
+    close(): void;
+}
+export {};

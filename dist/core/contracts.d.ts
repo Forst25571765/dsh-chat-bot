@@ -1,0 +1,88 @@
+import type { FileRef, FileTransfer } from './ports/files.js';
+/** 平台适配器把收到的文本、附件引用和回复地址绑定在同一次投递中。 */
+export interface ChatMessage {
+    readonly platform: string;
+    /** 兼容字段：渠道账号 ID；逻辑 Bot 由运行时绑定。 */
+    readonly botId: string;
+    readonly chatType: 'direct' | 'group';
+    readonly chatId: string;
+    readonly threadId?: string;
+    readonly senderId: string;
+    readonly messageId: string;
+    readonly text: string;
+    readonly attachments?: readonly FileRef[];
+}
+export interface ReplyContent {
+    readonly text: string;
+    readonly files?: readonly FileRef[];
+}
+export interface Delivery {
+    readonly message: ChatMessage;
+    readonly replyAddress?: ReplyAddress;
+    reply(text: string): Promise<void>;
+}
+/** 可持久化的被动回复地址，恢复时仍使用原消息 ID。 */
+export interface ReplyAddress {
+    readonly platform: string;
+    readonly botId: string;
+    readonly chatType: 'direct' | 'group';
+    readonly chatId: string;
+    readonly messageId: string;
+    readonly receivedAt: number;
+    readonly version?: number;
+    readonly contextRef?: string;
+    readonly expiresAt?: number;
+}
+export interface MessageContext {
+    readonly replyAddress?: ReplyAddress;
+    readonly routeBusy: boolean;
+    readonly source?: ChannelIdentity;
+}
+export interface ChannelAdapter {
+    readonly identity?: ChannelIdentity;
+    readonly replyPolicy?: ReplyPolicy;
+    /** 连接持续到 signal 取消。取消后等待正在处理的消息收尾。 */
+    listen(receive: (delivery: Delivery) => Promise<void>, signal: AbortSignal, ready?: () => void): Promise<void>;
+    restore?(address: ReplyAddress): (text: string) => Promise<void>;
+    /** 可选文件发送能力；核心只传递已授权的内容句柄，不传任意 URL 或本机路径。 */
+    sendFiles?(address: ReplyAddress, files: readonly FileTransfer[], signal: AbortSignal): Promise<void>;
+}
+export interface TrackedReply extends ReplyContent {
+    readonly replyAddress?: ReplyAddress;
+    fileTransfers?(signal: AbortSignal): Promise<readonly FileTransfer[]>;
+    sending(signal?: AbortSignal): boolean | void | Promise<boolean | void>;
+    sent(): void | Promise<void>;
+    uncertain(): void | Promise<void>;
+}
+export type MessageHandler = (message: ChatMessage, signal: AbortSignal, context?: MessageContext) => string | TrackedReply | undefined | Promise<string | TrackedReply | undefined>;
+export interface BotRunOptions {
+    /** 队列覆盖处理与实际发送，保证同一路线的普通回复顺序。 */
+    queueKey?(message: ChatMessage): string;
+    bypassQueue?(message: ChatMessage): boolean;
+    ready?(): void;
+}
+export interface ChannelIdentity {
+    readonly platform: string;
+    readonly accountId: string;
+}
+export interface ReplyPolicy {
+    format(text: string, sessionId: string): string;
+    readonly ttlMs?: number;
+}
+export interface ChannelAccessPolicy extends ChannelIdentity {
+    readonly enabled?: boolean;
+    readonly allowedUserIds: readonly string[];
+    readonly allowedGroupIds: readonly string[];
+    readonly adminUserIds?: readonly string[];
+    readonly permissions?: readonly string[];
+    readonly groupSessionMode?: 'shared' | 'per-user';
+}
+export interface Principal extends ChannelIdentity {
+    readonly botId: string;
+    readonly senderId: string;
+}
+export interface AuthorizedContext {
+    readonly principal: Principal;
+    readonly message: ChatMessage;
+    readonly administrator: boolean;
+}

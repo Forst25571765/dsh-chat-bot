@@ -1,0 +1,142 @@
+import { createHash } from 'node:crypto';
+import { BotError } from '../errors.js';
+/** 文件授权在核心执行，平台负责字节传输，存储实现不决定业务受众。 */
+export class FileService {
+    config;
+    auth;
+    store;
+    limits;
+    constructor(config, auth, store) {
+        this.config = config;
+        this.auth = auth;
+        this.store = store;
+        this.limits = { maxFiles: 8, maxFileBytes: 20 * 1024 * 1024, maxTotalBytes: 50 * 1024 * 1024, ...config.files };
+        if ([this.limits.maxFiles, this.limits.maxFileBytes, this.limits.maxTotalBytes].some(value => !Number.isSafeInteger(value) || value <= 0)
+            || this.limits.maxFiles > 32 || (this.limits.allowedMediaTypes !== undefined && (!Array.isArray(this.limits.allowedMediaTypes)
+            || this.limits.allowedMediaTypes.some(value => typeof value !== 'string' || !value)))) {
+            throw new BotError('FILE_CONFIG', '文件数量、字节预算或类型配置不合法。');
+        }
+        if (store && ['get', 'put', 'open', 'delete'].some(method => typeof store[method] !== 'function')) {
+            throw new BotError('FILE_CONFIG', '文件存储必须实现元数据、写入、读取及删除接口。');
+        }
+    }
+    storage() {
+        if (!this.store)
+            throw new BotError('FILE_STORE_UNAVAILABLE', '当前未接入文件存储，暂不能处理附件。');
+        return this.store;
+    }
+    scope(message) {
+        return { botId: this.auth.botId, workspaceId: this.config.workspaceId, platform: message.platform,
+            accountId: message.botId, chatType: message.chatType, chatId: message.chatId, threadId: message.threadId ?? '', ownerId: message.senderId };
+    }
+    scopeFor(message) { this.auth.authorize(message); return this.scope(message); }
+    metadata(file) {
+        if (!file.name || file.name.length > 255 || /[/\\\u0000-\u001f\u007f]/u.test(file.name)
+            || !file.mediaType || !/^[\w.+-]+\/[\w.+-]+$/.test(file.mediaType)
+            || (file.sizeBytes !== undefined && (!Number.isSafeInteger(file.sizeBytes) || file.sizeBytes < 0 || file.sizeBytes > this.limits.maxFileBytes))
+            || (this.limits.allowedMediaTypes && !this.limits.allowedMediaTypes.includes(file.mediaType))) {
+            throw new BotError('FILE_INVALID', '附件名称、类型或大小不符合当前文件策略。');
+        }
+    }
+    async resolve(message, refs, permission, signal, requestId) {
+        signal.throwIfAborted();
+        this.auth.require(message, permission);
+        if (!Array.isArray(refs) || refs.length > this.limits.maxFiles || new Set(refs.map(ref => ref?.id)).size !== refs.length) {
+            throw new BotError('FILE_LIMIT', '附件数量超过限制或包含重复引用。');
+        }
+        const result = [];
+        let total = 0;
+        for (const ref of refs) {
+            if (!ref || typeof ref.id !== 'string' || !/^[\w-]{1,128}$/.test(ref.id))
+                throw new BotError('FILE_INVALID', '附件必须使用有效的托管文件 ID。');
+            const stored = await this.storage().get(ref.id, signal);
+            signal.throwIfAborted();
+            this.auth.require(message, permission);
+            if (!stored || stored.id !== ref.id || !this.owns(stored, message))
+                throw new BotError('FILE_ACCESS_DENIED', '附件不存在或不属于你在当前聊天中的文件。');
+            this.metadata(stored);
+            if (!Number.isSafeInteger(stored.sizeBytes) || stored.sizeBytes < 0
+                || !Number.isFinite(stored.createdAt) || (stored.expiresAt !== undefined && (!Number.isFinite(stored.expiresAt) || stored.expiresAt <= Date.now()))) {
+                throw new BotError('FILE_EXPIRED', '附件已失效，请重新上传。');
+            }
+            if (requestId && (stored.origin?.kind !== 'generated' || stored.origin.requestId !== requestId)) {
+                throw new BotError('FILE_ACCESS_DENIED', '输出文件不属于当前任务。');
+            }
+            total += stored.sizeBytes;
+            if (total > this.limits.maxTotalBytes)
+                throw new BotError('FILE_LIMIT', '附件总大小超过本次任务预算。');
+            result.push({ id: stored.id, name: stored.name, mediaType: stored.mediaType, sizeBytes: stored.sizeBytes });
+        }
+        return result;
+    }
+    owns(file, message) {
+        const expected = this.scope(message);
+        return Boolean(file.scope) && Object.entries(expected).every(([key, value]) => (key === 'threadId' ? file.scope.threadId ?? '' : file.scope[key]) === value);
+    }
+    inputs(message, refs, signal) {
+        return this.resolve(message, refs, 'file.read', signal);
+    }
+    async outputs(message, refs, requestId, signal) {
+        const files = await this.resolve(message, refs, 'file.send', signal, requestId);
+        return files.map(file => ({ file, open: readSignal => this.read(message, file, 'file.send', readSignal, requestId) }));
+    }
+    async read(message, ref, permission, signal, requestId) {
+        const [file] = await this.resolve(message, [ref], permission, signal, requestId);
+        const content = await this.storage().open(ref.id, signal);
+        signal.throwIfAborted();
+        const authorize = () => this.auth.require(message, permission);
+        return (async function* () {
+            let bytes = 0;
+            for await (const chunk of content) {
+                signal.throwIfAborted();
+                authorize();
+                if (!(chunk instanceof Uint8Array) || (bytes += chunk.byteLength) > file.sizeBytes)
+                    throw new BotError('FILE_INVALID', '文件实际内容超过托管元数据声明。');
+                yield chunk;
+            }
+            if (bytes !== file.sizeBytes)
+                throw new BotError('FILE_INVALID', '文件实际内容与托管元数据不一致。');
+        })();
+    }
+    open(message, ref, signal) { return this.read(message, ref, 'file.read', signal); }
+    async remove(message, ref, signal) {
+        await this.resolve(message, [ref], 'file.delete', signal);
+        await this.storage().delete(ref.id, signal);
+    }
+    async receive(message, file, content, signal) {
+        signal.throwIfAborted();
+        this.auth.require(message, 'file.write');
+        this.metadata(file);
+        if (!file.sourceId || file.sourceId.length > 256)
+            throw new BotError('FILE_INVALID', '缺少稳定的入站附件标识。');
+        const scope = this.scope(message);
+        const origin = { kind: 'incoming', messageId: message.messageId };
+        const idempotencyKey = createHash('sha256').update(JSON.stringify([scope, origin, file.sourceId])).digest('hex');
+        const maximum = this.limits.maxFileBytes;
+        const authorize = () => this.auth.require(message, 'file.write');
+        let bytes = 0;
+        const guarded = async function* () {
+            for await (const chunk of content) {
+                signal.throwIfAborted();
+                authorize();
+                if (!(chunk instanceof Uint8Array) || (bytes += chunk.byteLength) > maximum)
+                    throw new BotError('FILE_LIMIT', '附件实际大小超过上传预算。');
+                yield chunk;
+            }
+            if (file.sizeBytes !== undefined && bytes !== file.sizeBytes)
+                throw new BotError('FILE_INVALID', '附件实际大小与声明不一致。');
+        };
+        const stored = await this.storage().put({ ...file, scope, origin, idempotencyKey, content: guarded() }, signal);
+        signal.throwIfAborted();
+        authorize();
+        if (!this.owns(stored, message) || stored.origin.kind !== 'incoming' || stored.origin.messageId !== message.messageId
+            || !/^[\w-]{1,128}$/.test(stored.id))
+            throw new BotError('FILE_ACCESS_DENIED', '文件存储返回了不匹配的附件归属。');
+        this.metadata(stored);
+        if (!Number.isSafeInteger(stored.sizeBytes) || !Number.isFinite(stored.createdAt)
+            || (stored.expiresAt !== undefined && (!Number.isFinite(stored.expiresAt) || stored.expiresAt <= Date.now()))) {
+            throw new BotError('FILE_EXPIRED', '文件存储返回了失效的附件，请重新上传。');
+        }
+        return { id: stored.id };
+    }
+}

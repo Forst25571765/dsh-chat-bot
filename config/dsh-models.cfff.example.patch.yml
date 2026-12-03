@@ -1,0 +1,18 @@
+# CFFF 校园 DeepSeek 的 DSH 配置示例，不包含密钥。
+# 运行 DSH 的机器需要能访问校园网；模型 ID 使用服务端名称。
+# 通过 --patch 显式加载；QQ 使用该模型还需工作区和白名单配置。
+- id: llm-pi-ai
+  config:
+    providers:
+      cfff-deepseek:
+        displayName: CFFF-DeepSeek
+        apiKeyEnv: CFFF_DEEPSEEK_API_KEY
+        api: openai-completions
+        baseURL: http://console.cfff.fudan.edu.cn/token/v1
+        models:
+          - id: deepseek-v4-flash
+            name: DeepSeek V4 Flash（CFFF）
+            input: [text]
+            # 当前校园路由的总窗口包含输入与输出；为系统提示和工具留出空间。
+            contextWindow: 132096
+            maxTokens: 8192

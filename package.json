@@ -1,0 +1,34 @@
+{
+  "name": "dsh-chat-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "可扩展的 DSH 消息插件，首个渠道为 QQ 官方机器人。",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./core": "./dist/core/index.js",
+    "./weixin": "./dist/channels/weixin/index.js",
+    "./gateway": "./dist/host/dsh-gateway.js",
+    "./runtime": "./dist/runtime/create-bot.js",
+    "./commands": "./dist/commands/index.js"
+  },
+  "files": ["dist", "cordis.patch.yml", "README.md"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "packageManager": "npm@11.21.3",
+  "engines": {
+    "node": ">=24.9.0 <25",
+    "npm": ">=11.21.3 <12",
+    "dsh": "0.2.2-rc.5"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "start": "node --env-file-if-exists=.env dist/standalone.js",
+    "test": "node --test",
+    "check:host": "node scripts/check-dsh-host.mjs",
+    "check": "npm run typecheck && npm run build && npm test"
+  },
+  "dependencies": { "@tencent-connect/qqbot-nodejs": "1.0.6" },
+  "devDependencies": { "@types/node": "24.19.4", "typescript": "5.9.3" }
+}

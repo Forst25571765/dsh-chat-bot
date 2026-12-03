@@ -1,0 +1,206 @@
+import { randomUUID } from 'node:crypto'
+import { BotError } from '../core/errors.js'
+import type { InteractionRepository, InputQuestion, InteractionRecord, TaskRecord } from '../core/ports/repositories.js'
+import type { DshInteractionResponse } from './dsh-gateway.js'
+import { object, type HostEvent } from './dsh-host-gateway.js'
+
+export interface HostAgent {
+  readonly id: string
+  readonly session: { readonly id: string }
+  readonly status: string
+  readonly ctx?: {
+    get?(name: 'userQuestions'): HostQuestionWaiter | undefined
+    readonly userQuestions?: HostQuestionWaiter
+  }
+  cancel(cause: { kind: 'user' }, options: { keepInbox: true }): void
+}
+
+interface HostQuestionWaiter {
+  attachWait(agent: HostAgent, callId: string, signal: AbortSignal): AsyncIterable<unknown>
+}
+
+export interface HostControlContext {
+  readonly agents: {
+    get(id: string): HostAgent | undefined
+    turnBoundaryOf(session: HostAgent['session']): { readonly openTurnStartSeq: number | null; readonly lastTurn: number }
+  }
+  on(name: string, listener: (...args: unknown[]) => unknown, options?: { prepend: boolean }): () => unknown
+}
+
+interface HostQuestion {
+  readonly agent?: HostAgent
+  readonly signal?: AbortSignal
+  readonly toolName?: string
+  readonly reason?: string
+  readonly questions?: readonly InputQuestion[]
+  readonly wait?: { readonly callId: string; readonly timed?: boolean }
+}
+
+interface Pending {
+  readonly finish: (value: unknown, error?: boolean) => void
+  readonly agent: HostAgent
+}
+
+/** 只接管本插件当前回合的请求，其他宿主会话继续交给原应答者。 */
+export class HostInteractions {
+  private readonly pending = new Map<string, Pending>()
+  private readonly watchers = new Map<string, Set<() => void>>()
+  private readonly disposers: (() => unknown)[]
+
+  constructor(private readonly ctx: HostControlContext, private readonly store: InteractionRepository,
+    private readonly lifetime: AbortSignal, private readonly timeoutMs = 300_000) {
+    this.disposers = [
+      ctx.on('session/event', (session, event) => {
+        const source = event as HostEvent
+        if (source.type !== 'user/message') return
+        const id = object(object(source.data).source).rpcId
+        if (typeof id !== 'string') return
+        const task = store.getTask(id)
+        const sessionId = object(session).id
+        if (!task || task.session.sessionId !== sessionId) return
+        const agent = ctx.agents.get(task.session.sessionId)
+        if (!agent) return
+        const boundary = ctx.agents.turnBoundaryOf(agent.session)
+        if (boundary.openTurnStartSeq !== null) store.saveTask({ ...task, turn: boundary.lastTurn })
+      }),
+      ctx.on('approval/request', (request, next) => this.capture(request as HostQuestion, 'approval', next as () => unknown), { prepend: true }),
+      ctx.on('user-questions/request', (request, next) => this.capture(request as HostQuestion, 'input', next as () => unknown), { prepend: true }),
+    ]
+  }
+
+  private taskFor(agent: HostAgent): TaskRecord | undefined {
+    if (this.ctx.agents.get(agent.id) !== agent) return
+    const boundary = this.ctx.agents.turnBoundaryOf(agent.session)
+    if (boundary.openTurnStartSeq === null) return
+    const matches = this.store.pendingTasksForSession(agent.id).filter(task => task.turn === boundary.lastTurn)
+    return matches.length === 1 ? matches[0] : undefined
+  }
+
+  private capture(request: HostQuestion, kind: 'approval' | 'input', next: () => unknown): unknown {
+    const agent = request.agent
+    const task = agent && this.taskFor(agent)
+    if (!agent || !task) return next()
+    const id = kind + '-' + randomUUID()
+    const questions = request.questions
+    const prompt = kind === 'approval'
+      ? `操作：${request.toolName ?? '工具操作'}\n${request.reason ?? '该操作需要确认。'}`
+      : (questions ?? []).map(question => `${question.id}：${question.question}`
+        + (question.detail ? `\n${question.detail}` : '')
+        + (question.options?.length ? `\n可选：${question.options.map(option => option.label).join(' / ')}` : '')).join('\n\n')
+    // 不允许把被截断的权限范围展示成可批准的请求。
+    if (Array.from(prompt).length > 1000) {
+      if (kind === 'approval') return Promise.resolve('unavailable')
+      return Promise.reject(new BotError('INTERACTION_TOO_LONG', '问题内容过长，无法完整交付，请缩短问题后重新发起。'))
+    }
+    const record: InteractionRecord = {
+      id, taskId: task.requestId, turn: task.turn!, kind, prompt, questions,
+      hostCallId: request.wait?.callId, expiresAt: Date.now() + this.timeoutMs, state: 'pending',
+    }
+    this.store.saveInteraction(record)
+    return new Promise((resolve, reject) => {
+      const claim = new AbortController()
+      const signal = AbortSignal.any([this.lifetime, claim.signal, ...(request.signal ? [request.signal] : [])])
+      const finish = (value: unknown, error = false) => {
+        if (!this.pending.delete(id)) return
+        clearTimeout(timer)
+        signal.removeEventListener('abort', abort)
+        claim.abort()
+        if (error) reject(value)
+        else resolve(value)
+      }
+      const expire = (state: 'expired' | 'cancelled' | 'lost') => {
+        const current = this.store.getInteraction(id)!
+        if (current.state === 'pending') this.store.saveInteraction({ ...current, state })
+        finish(kind === 'approval' ? 'cancelled' : new BotError('INTERACTION_EXPIRED', '问题已过期或取消。'), kind === 'input')
+      }
+      const abort = () => expire(this.lifetime.aborted ? 'lost' : 'cancelled')
+      const timer = setTimeout(() => expire('expired'), this.timeoutMs)
+      timer.unref()
+      this.pending.set(id, { finish, agent })
+      for (const wake of this.watchers.get(task.requestId) ?? []) wake()
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+      if (request.wait?.timed && this.pending.has(id)) {
+        const service = agent.ctx?.get ? agent.ctx.get('userQuestions') : agent.ctx?.userQuestions
+        if (!service) { expire('lost'); return }
+        void (async () => {
+          try { for await (const _frame of service.attachWait(agent, request.wait!.callId, signal)) { /* 持有宿主等待声明。 */ } }
+          catch { if (this.pending.has(id)) expire('lost') }
+        })()
+      }
+    })
+  }
+
+  pendingFor(taskId: string): InteractionRecord[] {
+    return this.store.interactionsForTask(taskId).filter(value =>
+      value.state === 'pending' && value.expiresAt > Date.now() && this.pending.has(value.id))
+  }
+
+  waitForPending(taskId: string, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const watchers = this.watchers.get(taskId) ?? new Set<() => void>()
+      const clean = () => { watchers.delete(wake); signal.removeEventListener('abort', abort); if (!watchers.size) this.watchers.delete(taskId) }
+      const wake = () => { clean(); resolve() }
+      const abort = () => { clean(); reject(signal.reason) }
+      watchers.add(wake); this.watchers.set(taskId, watchers)
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) abort()
+      else if (this.pendingFor(taskId).length) wake()
+    })
+  }
+
+  respond(taskId: string, response: DshInteractionResponse, signal: AbortSignal): void {
+    signal.throwIfAborted()
+    const record = this.store.getInteraction(response.interactionId)
+    if (!record || record.taskId !== taskId || record.kind !== response.kind) {
+      throw new BotError('INTERACTION_MISMATCH', '交互不存在或不属于指定任务。')
+    }
+    if (record.state === 'answered' && response.requestId && record.responseRequestId === response.requestId) return
+    const pending = this.pending.get(record.id)
+    if (record.state !== 'pending' || record.expiresAt <= Date.now() || !pending
+      || this.taskFor(pending.agent)?.requestId !== taskId) {
+      throw new BotError('INTERACTION_EXPIRED', '该交互已完成、过期或在重启后失效，请查询任务状态。')
+    }
+    const answer = response.kind === 'approval' ? (response.approved ? 'allowed-once' : 'rejected')
+      : inputAnswer(record.questions ?? [], response.text)
+    // 最后一次归属检查与提交答案之间不 await，避免旧回答进入新的回合。
+    this.store.saveInteraction({ ...record, state: 'answered', responseRequestId: response.requestId })
+    pending.finish(answer)
+  }
+
+  close(): void {
+    for (const dispose of this.disposers) dispose()
+    for (const [id, pending] of this.pending) {
+      const record = this.store.getInteraction(id)!
+      this.store.saveInteraction({ ...record, state: 'lost' })
+      pending.finish(record.kind === 'approval' ? 'cancelled' : new BotError('INTERACTION_EXPIRED', '交互连接已关闭。'), record.kind === 'input')
+    }
+  }
+}
+
+function inputAnswer(questions: readonly InputQuestion[], text: string): unknown {
+  if (!questions.length || !text.trim()) throw new BotError('BAD_ANSWER', '请提供问题的完整回答。')
+  let values: Record<string, unknown>
+  if (questions.length === 1 && !text.trim().startsWith('{')) values = { [questions[0]!.id]: text.trim() }
+  else {
+    try { values = object(JSON.parse(text)) } catch { throw new BotError('BAD_ANSWER', '多个问题请用 JSON 对象回答，例如 {"问题ID":"回答"}。') }
+    if (Object.keys(values).length !== questions.length || questions.some(question => !Object.hasOwn(values, question.id))) {
+      throw new BotError('BAD_ANSWER', '回答必须恰好包含每个问题的 ID。')
+    }
+  }
+  return { answers: questions.map(question => {
+    const value = values[question.id]
+    const options = question.options?.map(option => option.label) ?? []
+    if (Array.isArray(value)) {
+      if (!question.multiSelect || !value.length || new Set(value).size !== value.length
+        || value.some(item => typeof item !== 'string' || !options.includes(item))) {
+        throw new BotError('BAD_ANSWER', '多选回答必须使用给定选项的数组。')
+      }
+      return { id: question.id, selected: value }
+    }
+    if (typeof value !== 'string' || !value.trim()) throw new BotError('BAD_ANSWER', '回答需要非空文字或有效选项。')
+    if (options.includes(value)) return { id: question.id, selected: [value] }
+    if (question.intent?.kind === 'approval') throw new BotError('BAD_ANSWER', '权限问题必须选择给定选项。')
+    return { id: question.id, selected: [], custom: value }
+  }) }
+}

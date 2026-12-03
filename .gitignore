@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.*
+!.env.example
+config/dsh-home.env
+config/dsh-models*.local.patch.yml
+.dsh-local/
+*.tgz

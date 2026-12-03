@@ -1,0 +1,41 @@
+import type { ChannelAccessPolicy } from './contracts.js';
+import type { SessionPolicy } from './session-router.js';
+import type { FilePolicy } from './ports/files.js';
+export interface MemoryGrant {
+    readonly spaceId: string;
+    readonly platform: string;
+    readonly accountId: string;
+    readonly chatType: 'direct' | 'group';
+    readonly chatId: string;
+    readonly userIds?: readonly string[];
+    readonly read?: boolean;
+    readonly write?: boolean;
+}
+export interface BotConfig extends SessionPolicy {
+    readonly id?: string;
+    readonly dataDir: string;
+    readonly timeoutMs: number;
+    readonly interactionTimeoutMs?: number;
+    readonly recoveryIntervalMs?: number;
+    readonly replyTtlMs?: number;
+    readonly channels?: readonly ChannelAccessPolicy[];
+    readonly commandPrefixes?: readonly string[];
+    readonly commands?: {
+        readonly disabled?: readonly string[];
+        readonly names?: Readonly<Record<string, string>>;
+        readonly aliases?: Readonly<Record<string, readonly string[]>>;
+    };
+    readonly files?: FilePolicy;
+    readonly memory?: {
+        readonly enabled?: boolean;
+        readonly maxItems?: number;
+        readonly maxReferenceBytes?: number;
+        readonly grants?: readonly MemoryGrant[];
+    };
+}
+/** 旧部署配置由装配层转成分渠道策略。 */
+export interface LegacyBotConfig extends BotConfig {
+    readonly allowedUserIds: readonly string[];
+    readonly allowedGroupIds: readonly string[];
+    readonly adminUserIds?: readonly string[];
+}

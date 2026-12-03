@@ -1,0 +1,96 @@
+import { BotError } from '../../core/errors.js';
+import { errorLabel } from '../../core/ports/logging.js';
+import { qqReplyPolicy } from './reply.js';
+export class QqAdapter {
+    botId;
+    client;
+    log;
+    logIdentities;
+    replyPolicy;
+    get identity() { return { platform: 'qq', accountId: this.botId }; }
+    constructor(botId, client, log, logIdentities = false, replyPolicy = qqReplyPolicy()) {
+        this.botId = botId;
+        this.client = client;
+        this.log = log;
+        this.logIdentities = logIdentities;
+        this.replyPolicy = replyPolicy;
+    }
+    restore(address) {
+        if (address.platform !== 'qq' || address.botId !== this.botId || !address.chatId || !address.messageId
+            || !['direct', 'group'].includes(address.chatType)) {
+            throw new BotError('REPLY_MISMATCH', '回复地址不属于当前机器人。');
+        }
+        const target = { scope: address.chatType === 'direct' ? 'c2c' : 'group',
+            targetId: address.chatId, msgId: address.messageId };
+        return async (text) => { await this.client.sendText(target, text); };
+    }
+    async listen(receive, signal, ready) {
+        if (signal.aborted)
+            return;
+        const pending = new Set();
+        let accepting = true;
+        const onReady = () => { this.log.info('QQ 机器人已就绪，正在监听文本消息。'); ready?.(); };
+        const onError = (error) => this.log.warn('QQ 连接异常：' + errorLabel(error));
+        const onMessage = async (_context, event) => {
+            if (!accepting || signal.aborted)
+                return;
+            const delivery = this.toDelivery(event);
+            if (!delivery)
+                return;
+            if (this.logIdentities) {
+                const { botId, chatType, chatId, senderId } = delivery.message;
+                this.log.info('QQ 授权标识：' + JSON.stringify({ botId, chatType, chatId, senderId }));
+            }
+            const task = receive(delivery);
+            pending.add(task);
+            try {
+                await task;
+            }
+            catch (error) {
+                this.log.error('QQ 消息处理或回复失败：' + errorLabel(error));
+            }
+            finally {
+                pending.delete(task);
+            }
+        };
+        this.client.on('ready', onReady);
+        this.client.on('error', onError);
+        this.client.on('message', onMessage);
+        try {
+            await this.client.start(signal);
+        }
+        finally {
+            accepting = false;
+            this.client.off('ready', onReady);
+            this.client.off('error', onError);
+            this.client.off('message', onMessage);
+            await Promise.allSettled(pending);
+        }
+    }
+    toDelivery(event) {
+        if (event.author?.isBot)
+            return undefined;
+        const target = event.replyTarget;
+        const direct = event.rawEventType === 'C2C_MESSAGE_CREATE' && event.kind === 'c2c';
+        const mentioned = event.rawEventType === 'GROUP_AT_MESSAGE_CREATE' && event.kind === 'group';
+        if ((!direct && !mentioned) || !target || target.scope !== event.kind)
+            return;
+        const text = event.content?.trim();
+        if (!text || !event.senderId || !event.messageId || !target.targetId)
+            return;
+        // SDK 将原事件的 messageId 作为 msgId 用于被动回复，保留完整的回复地址。
+        const replyTarget = { ...target, msgId: target.msgId || event.messageId };
+        const timestamp = Date.parse(event.timestamp);
+        return {
+            replyAddress: {
+                platform: 'qq', botId: this.botId, chatType: direct ? 'direct' : 'group', chatId: target.targetId,
+                messageId: replyTarget.msgId, receivedAt: Number.isFinite(timestamp) ? Math.min(timestamp, Date.now()) : Date.now(),
+            },
+            message: {
+                platform: 'qq', botId: this.botId, chatType: direct ? 'direct' : 'group',
+                chatId: target.targetId, senderId: event.senderId, messageId: event.messageId, text
+            },
+            reply: async (answer) => { await this.client.sendText(replyTarget, answer); }
+        };
+    }
+}
