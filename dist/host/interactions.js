@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { BotError } from '../core/errors.js';
+import { inputUnavailableText } from '../core/services/interaction.js';
 import { object } from './dsh-host-gateway.js';
 /** 只接管本插件当前回合的请求，其他宿主会话继续交给原应答者。 */
 export class HostInteractions {
@@ -8,15 +9,17 @@ export class HostInteractions {
     lifetime;
     timeoutMs;
     canInteract;
+    canAnswer;
     pending = new Map();
     watchers = new Map();
     disposers;
-    constructor(ctx, store, lifetime, timeoutMs = 300_000, canInteract = () => false) {
+    constructor(ctx, store, lifetime, timeoutMs = 300_000, canInteract = () => false, canAnswer = () => false) {
         this.ctx = ctx;
         this.store = store;
         this.lifetime = lifetime;
         this.timeoutMs = timeoutMs;
         this.canInteract = canInteract;
+        this.canAnswer = canAnswer;
         this.disposers = [
             ctx.on('session/event', (session, event) => {
                 const source = event;
@@ -62,6 +65,8 @@ export class HostInteractions {
         if (!permitted) {
             return Promise.reject(new BotError('ADMIN_REQUIRED', '普通问答会话不能执行需要系统交互的操作。'));
         }
+        if (!this.canAnswer(task))
+            return Promise.reject(this.unavailableInput(task));
         const id = kind + '-' + randomUUID();
         const questions = request.questions;
         const prompt = (questions ?? []).map(question => `${question.id}：${question.question}`
@@ -123,8 +128,25 @@ export class HostInteractions {
             }
         });
     }
+    unavailableInput(task) {
+        if (!task.inputUnavailable)
+            this.store.saveTask({ ...task, inputUnavailable: true });
+        return new BotError('INTERACTION_INPUT_UNAVAILABLE', inputUnavailableText);
+    }
     pendingFor(taskId) {
-        return this.store.interactionsForTask(taskId).filter(value => value.state === 'pending' && value.expiresAt > Date.now() && this.pending.has(value.id));
+        const records = this.store.interactionsForTask(taskId).filter(value => value.state === 'pending' && value.expiresAt > Date.now() && this.pending.has(value.id));
+        if (!records.length)
+            return records;
+        const task = this.store.getTask(taskId);
+        if (task && (!this.canInteract(task) || !this.canAnswer(task))) {
+            const error = this.unavailableInput(task);
+            for (const record of records) {
+                this.store.saveInteraction({ ...record, state: 'cancelled' });
+                this.pending.get(record.id)?.finish(error, true);
+            }
+            return [];
+        }
+        return records;
     }
     waitForPending(taskId, signal) {
         return new Promise((resolve, reject) => {

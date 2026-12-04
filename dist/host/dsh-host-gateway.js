@@ -200,8 +200,9 @@ export class DshHostGateway {
             if (event.type === 'turn/end')
                 currentTurn = undefined;
         }
-        if (ownTurn !== undefined && record.turn !== ownTurn)
-            this.store.saveTask({ ...record, turn: ownTurn });
+        if (ownTurn !== undefined && record.turn !== ownTurn) {
+            this.store.saveTask({ ...this.store.getTask(record.requestId), turn: ownTurn });
+        }
         const end = ownTurn === undefined ? undefined : events.find(event => event.type === 'turn/end' && object(event.data).turn === ownTurn);
         let outcome;
         if (end) {
@@ -231,16 +232,19 @@ export class DshHostGateway {
                     : 'DSH 任务未正常完成，请在 DSH 界面检查错误或中断状态。');
             }
         }
-        else if (ownTurn !== undefined && (state.pendingInput.length || this.integration?.interactions.pendingFor(record.requestId).length)) {
+        else if (ownTurn !== undefined) {
             const interactions = this.integration?.interactions.pendingFor(record.requestId).map(value => ({
                 interactionId: value.id, kind: value.kind, prompt: value.prompt, expiresAt: value.expiresAt,
             }));
-            return { task, state: 'waiting', interaction: interactions?.[0], interactions };
+            // 宿主状态可能仍包含刚被拒绝或关闭的补充问题。
+            const hostWaiting = state.pendingInput.some(kind => kind !== 'question' || !this.store.getTask(record.requestId)?.inputUnavailable);
+            if (interactions?.length || hostWaiting)
+                return { task, state: 'waiting', interaction: interactions?.[0], interactions };
+            if (!state.active && !state.running) {
+                outcome = failed(task, 'TURN_INTERRUPTED', '原任务在宿主退出后中断，请查看结果后重新发起任务。');
+            }
         }
-        else if (ownTurn !== undefined && !state.active && !state.running) {
-            outcome = failed(task, 'TURN_INTERRUPTED', '原任务在宿主退出后中断，请查看结果后重新发起任务。');
-        }
-        else if (ownTurn === undefined && !state.running && !state.queue?.some(item => item.rpcId === record.requestId)) {
+        else if (!state.running && !state.queue?.some(item => item.rpcId === record.requestId)) {
             outcome = record.cancelRequested ? { task, state: 'cancelled' }
                 : failed(task, 'REQUEST_NOT_FOUND', '未能确认该消息进入了 DSH 回合，请在 DSH 界面核对后重新发起任务。');
         }

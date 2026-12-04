@@ -24,6 +24,7 @@ export interface TaskRecord {
   readonly fileScope?: FileScope
   readonly turn?: number
   readonly cancelRequested?: boolean
+  readonly inputUnavailable?: boolean
   readonly outcome?: TaskOutcome
   readonly reply?: {
     readonly text: string

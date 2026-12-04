@@ -102,7 +102,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
             bindings.push({ ...deployment, adapter, authorization: { ...deployment, groupSessionMode: deployment.groupSessionMode ?? config.groupSessionMode } });
         }
         let bot;
-        interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs, task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)));
+        interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs, task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)), task => bot?.application.commandAllowed(task.message, 'interaction.input') === true);
         const integration = { host, interactions };
         const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, options.dshFiles);
         bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore: options.fileStore });

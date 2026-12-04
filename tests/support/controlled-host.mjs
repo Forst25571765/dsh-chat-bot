@@ -160,7 +160,8 @@ export function setup(t, overrides = {}, host = new ControlledHost()) {
     store = new BotStore(path)
     controller = new AbortController()
     bridge = new HostInteractions(host, store, controller.signal, config.interactionTimeoutMs,
-      task => Boolean(bot?.options.auth.allowed(task.message, ['chat.submit']) && bot.options.auth.isAdministrator(task.message)))
+      task => Boolean(bot?.options.auth.allowed(task.message, ['chat.submit']) && bot.options.auth.isAdministrator(task.message)),
+      task => bot?.commandAllowed(task.message, 'interaction.input') === true)
     const integration = { host, interactions: bridge }
     gateway = new DshHostGateway(host, host.workspaces, store, integration)
     router = new SessionRouter(config, store, gateway)

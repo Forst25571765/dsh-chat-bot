@@ -16,7 +16,7 @@ export declare class BotApplication {
     readonly recovery: RecoveryService;
     private readonly controls;
     constructor(options: BotApplicationOptions);
-    private commandAllowed;
+    commandAllowed(message: ChatMessage, id: string): boolean;
     private createServices;
     isControlMessage(message: ChatMessage): boolean;
     private handle;

@@ -103,6 +103,7 @@ class Adapter extends LlmAdapter {
 
 let ctx, store, interactions, lifetime, bot
 const canInteract = task => Boolean(bot?.options.auth.allowed(task.message, ['chat.submit']) && bot.options.auth.isAdministrator(task.message))
+const canAnswer = task => bot?.commandAllowed(task.message, 'interaction.input') === true
 try {
   const runtime = await runProfile({
     environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: process.env }]),
@@ -124,7 +125,7 @@ try {
   }
   store = new BotStore(join(dir, 'bot', 'state.sqlite'))
   lifetime = new AbortController()
-  interactions = new HostInteractions(ctx, store, lifetime.signal, 10_000, canInteract)
+  interactions = new HostInteractions(ctx, store, lifetime.signal, 10_000, canInteract, canAnswer)
   let gateway = new DshHostGateway(ctx.sessionController, ctx.workspaceRegistry, store, { host: ctx, interactions })
   let router = new SessionRouter(settings, store, gateway)
   const message = {
@@ -195,7 +196,7 @@ try {
   lifetime.abort(); interactions.close(); store.close()
   store = new BotStore(join(dir, 'bot', 'state.sqlite'))
   lifetime = new AbortController()
-  interactions = new HostInteractions(ctx, store, lifetime.signal, 10_000, canInteract)
+  interactions = new HostInteractions(ctx, store, lifetime.signal, 10_000, canInteract, canAnswer)
   gateway = new DshHostGateway(ctx.sessionController, ctx.workspaceRegistry, store, { host: ctx, interactions })
   router = new SessionRouter(settings, store, gateway)
   bot = new DshConversation({ botId: 'app', config: settings, router, gateway, store, log: console })
@@ -283,6 +284,9 @@ try {
   assert.match(await wxSend('/remember native-memory-reference-marker', 'remember'), /已保存/)
   assert.match(await wxSend('/new', 'new'), /已切换/)
   assert.equal(await wxSend('weixin-native-model-input', 'text'), 'real-host-answer-1')
+  const unavailable = await wxSend('timed-question-smoke-input', 'weixin-input-unavailable')
+  assert.match(unavailable, /当前聊天无法提交补充回答/)
+  assert.doesNotMatch(unavailable, /\/input|等待回答/)
   assert.ok(requests.some(request => contains(request, 'weixin-native-model-input') && contains(request, 'native-memory-reference-marker')),
     '记忆资料必须真正进入 DSH 模型请求')
   assert.ok(!requests.some(request => contains(request, 'private-smoke-context')), '回复令牌不应进入模型')

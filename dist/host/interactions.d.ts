@@ -41,12 +41,14 @@ export declare class HostInteractions {
     private readonly lifetime;
     private readonly timeoutMs;
     private readonly canInteract;
+    private readonly canAnswer;
     private readonly pending;
     private readonly watchers;
     private readonly disposers;
-    constructor(ctx: HostControlContext, store: InteractionRepository, lifetime: AbortSignal, timeoutMs?: number, canInteract?: (task: TaskRecord) => boolean);
+    constructor(ctx: HostControlContext, store: InteractionRepository, lifetime: AbortSignal, timeoutMs?: number, canInteract?: (task: TaskRecord) => boolean, canAnswer?: (task: TaskRecord) => boolean);
     private taskFor;
     private capture;
+    private unavailableInput;
     pendingFor(taskId: string): InteractionRecord[];
     waitForPending(taskId: string, signal: AbortSignal): Promise<void>;
     respond(taskId: string, response: DshInteractionResponse, signal: AbortSignal): void;

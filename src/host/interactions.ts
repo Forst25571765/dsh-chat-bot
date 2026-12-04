@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { BotError } from '../core/errors.js'
 import type { InteractionRepository, InputQuestion, InteractionRecord, TaskRecord } from '../core/ports/repositories.js'
+import { inputUnavailableText } from '../core/services/interaction.js'
 import type { DshInteractionResponse } from './dsh-gateway.js'
 import { object, type HostEvent } from './dsh-host-gateway.js'
 import type { HostScopedTools } from './access.js'
@@ -52,7 +53,8 @@ export class HostInteractions {
 
   constructor(private readonly ctx: HostControlContext, private readonly store: InteractionRepository,
     private readonly lifetime: AbortSignal, private readonly timeoutMs = 300_000,
-    private readonly canInteract: (task: TaskRecord) => boolean = () => false) {
+    private readonly canInteract: (task: TaskRecord) => boolean = () => false,
+    private readonly canAnswer: (task: TaskRecord) => boolean = () => false) {
     this.disposers = [
       ctx.on('session/event', (session, event) => {
         const source = event as HostEvent
@@ -92,6 +94,7 @@ export class HostInteractions {
     if (!permitted) {
       return Promise.reject(new BotError('ADMIN_REQUIRED', '普通问答会话不能执行需要系统交互的操作。'))
     }
+    if (!this.canAnswer(task)) return Promise.reject(this.unavailableInput(task))
     const id = kind + '-' + randomUUID()
     const questions = request.questions
     const prompt = (questions ?? []).map(question => `${question.id}：${question.question}`
@@ -140,9 +143,25 @@ export class HostInteractions {
     })
   }
 
+  private unavailableInput(task: TaskRecord): BotError {
+    if (!task.inputUnavailable) this.store.saveTask({ ...task, inputUnavailable: true })
+    return new BotError('INTERACTION_INPUT_UNAVAILABLE', inputUnavailableText)
+  }
+
   pendingFor(taskId: string): InteractionRecord[] {
-    return this.store.interactionsForTask(taskId).filter(value =>
+    const records = this.store.interactionsForTask(taskId).filter(value =>
       value.state === 'pending' && value.expiresAt > Date.now() && this.pending.has(value.id))
+    if (!records.length) return records
+    const task = this.store.getTask(taskId)
+    if (task && (!this.canInteract(task) || !this.canAnswer(task))) {
+      const error = this.unavailableInput(task)
+      for (const record of records) {
+        this.store.saveInteraction({ ...record, state: 'cancelled' })
+        this.pending.get(record.id)?.finish(error, true)
+      }
+      return []
+    }
+    return records
   }
 
   waitForPending(taskId: string, signal: AbortSignal): Promise<void> {

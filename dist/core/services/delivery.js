@@ -2,6 +2,7 @@ import { taskLabel } from './task-ref.js';
 import { FileService } from './files.js';
 import { BotError } from '../errors.js';
 import { errorLabel } from '../ports/logging.js';
+import { inputUnavailableText } from './interaction.js';
 export class DeliveryService {
     options;
     files;
@@ -38,11 +39,16 @@ export class DeliveryService {
             const interactions = outcome.interactions ?? (outcome.interaction ? [outcome.interaction] : []);
             if (interactions.length)
                 return interactions.map(interaction => {
+                    const id = `${task.requestId}:interaction:${interaction.interactionId}`;
+                    if (interaction.kind === 'input' && !this.options.commandAllowed?.(task.message, 'interaction.input')) {
+                        return store.enqueueOutbox({ ...base, id: id + ':unavailable', kind: 'notice',
+                            text: '任务需要补充信息，但当前聊天无法提交补充回答。' });
+                    }
                     const instruction = interaction.kind === 'approval'
                         ? '当前 Bot 不提供手动审批入口，请检查后端审批配置。'
                         : `回答：${this.options.commandLink('interaction.input', interaction.interactionId + ' 回答内容')}\n多个问题请用 JSON 对象按问题 ID 回答。`;
                     return store.enqueueOutbox({
-                        ...base, id: `${task.requestId}:interaction:${interaction.interactionId}`, interactionId: interaction.interactionId,
+                        ...base, id, interactionId: interaction.interactionId,
                         kind: 'interaction', text: `任务 ${taskLabel(task)} 等待回答。\n${Array.from(interaction.prompt).slice(0, 1000).join('')}\n\n${instruction}`,
                     });
                 });
@@ -51,6 +57,8 @@ export class DeliveryService {
         }
         let text = outcome.state === 'completed' ? outcome.text : outcome.state === 'cancelled'
             ? '该任务已停止。' : outcome.error.message;
+        if (task.inputUnavailable && outcome.state !== 'cancelled')
+            text = `${inputUnavailableText}\n\n${text}`;
         const active = store.getBinding(task.routeKey);
         if (active?.state === 'reset' || (active && active.session.sessionId !== task.session.sessionId)) {
             text = `任务 ${taskLabel(task)}（原会话）的结果：\n` + text;
@@ -83,6 +91,10 @@ export class DeliveryService {
             const interaction = store.getInteraction(item.interactionId);
             if (interaction?.state !== 'pending' || interaction.expiresAt <= Date.now()) {
                 store.setOutboxState(item.id, 'expired');
+                return false;
+            }
+            if (interaction.kind === 'input' && !this.options.commandAllowed?.(item.message, 'interaction.input')) {
+                store.setOutboxState(item.id, 'blocked');
                 return false;
             }
         }

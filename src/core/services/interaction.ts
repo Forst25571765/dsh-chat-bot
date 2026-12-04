@@ -3,6 +3,8 @@ import type { ServiceDependencies } from './context.js'
 import { BotError } from '../errors.js'
 import { taskRef } from './task-ref.js'
 
+export const inputUnavailableText = '当前聊天无法提交补充回答，本次补充请求已结束。'
+
 export class InteractionService {
   constructor(private readonly options: ServiceDependencies) {}
 

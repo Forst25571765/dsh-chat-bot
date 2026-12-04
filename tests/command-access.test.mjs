@@ -117,6 +117,60 @@ test('渠道 permissions 继续作为上限，公开命令不会绕过它', asyn
   assert.equal(context.store.getCommand(requestIdFor({ platform: 'qq', botId: 'qq-app', chatType: 'direct', ...user(), messageId: 'denied-help' })), undefined)
 })
 
+test('补充回答命令停用或渠道缺少权限时，立即拒绝补充请求', async t => {
+  for (const disabled of [true, false]) {
+    await t.test(disabled ? '命令停用' : '渠道缺少权限', async t => {
+      const configured = policies()
+      if (!disabled) configured[0].permissions = ['chat.submit', 'task.read']
+      const context = await setupBot(t, { policies: configured, config: {
+        commands: { disabled: disabled ? ['interaction.input'] : [] }, interactionTimeoutMs: 30_000,
+      } })
+      context.host.onTurn = async (_request, session, signal) => ({ text: JSON.stringify(await context.host.ask(session, signal,
+        [{ id: 'detail', question: '请补充内容' }], true)) })
+      await context.qq.publish({ messageId: 'input-unavailable' })
+      const taskId = context.host.prompts[0].requestId
+      assert.deepEqual(context.store.interactionsForTask(taskId), [])
+      assert.equal(context.store.getTask(taskId).outcome.state, 'failed')
+      assert.equal(context.host.claims, 0)
+      const text = context.qq.sent.at(-1).text
+      assert.match(text, /当前聊天无法提交补充回答/)
+      assert.doesNotMatch(text, /\/input|等待回答/)
+    })
+  }
+})
+
+test('待发补充问题重新检查渠道权限，收紧后结束等待', async t => {
+  const configured = policies()
+  configured[0].permissions = ['chat.submit', 'task.read', 'interaction.answer']
+  const context = await setupBot(t, { policies: configured, config: { commandPrefixes: ['!'],
+    commands: { names: { 'interaction.input': 'answer' } }, recoveryIntervalMs: 60_000, interactionTimeoutMs: 30_000 } })
+  context.host.onTurn = async (_request, session, signal) => ({ text: JSON.stringify(await context.host.ask(session, signal,
+    [{ id: 'detail', question: '请补充内容' }], true)) })
+  context.bot.channels.disconnected('qq', 'qq-app')
+  await context.qq.publish({ messageId: 'pending-question' })
+  const taskId = context.host.prompts[0].requestId
+  const [interaction] = context.store.interactionsForTask(taskId)
+  const outboxId = `${taskId}:interaction:${interaction.id}`
+  const item = context.store.getOutbox(outboxId)
+  assert.equal(item.state, 'ready')
+  assert.ok(item.text.includes(`!answer ${interaction.id}`))
+  assert.equal(context.host.claims, 1)
+  assert.deepEqual(context.qq.sent, [])
+
+  configured[0].permissions = ['chat.submit', 'task.read']
+  const packet = context.bot.application.delivery.packet(item)
+  assert.equal(await packet.sending(signal), false)
+  assert.equal(context.store.getOutbox(outboxId).state, 'blocked')
+  context.bot.channels.ready('qq', 'qq-app')
+  await context.bot.application.recoverOnce(context.bot.channels, signal)
+  await context.host.sessions.values().next().value.done
+  await context.bot.application.recoverOnce(context.bot.channels, signal)
+  assert.equal(context.store.getInteraction(interaction.id).state, 'cancelled')
+  assert.equal(context.host.claims, 0)
+  assert.match(context.qq.sent.at(-1).text, /当前聊天无法提交补充回答/)
+  assert.ok(context.qq.sent.every(item => !item.text.includes('!answer')))
+})
+
 test('授权视图绑定原消息，重查当前身份且不污染普通会话的权限', () => {
   const configured = policies()
   const auth = new AuthorizationService('bot', () => configured)

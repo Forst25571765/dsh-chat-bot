@@ -49,7 +49,7 @@ export class BotApplication {
     }
   }
 
-  private commandAllowed(message: ChatMessage, id: string): boolean {
+  commandAllowed(message: ChatMessage, id: string): boolean {
     const command = this.options.commands.get(id)
     return Boolean(command && this.options.auth.commandAllowed(message, command))
   }
