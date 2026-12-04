@@ -15,6 +15,7 @@ import type { CommandContext } from '../core/commands/types.js'
 import type { FileIngress, FileStore } from '../core/ports/files.js'
 import type { DshFileBridge } from '../host/dsh-files.js'
 export type { DshFileBridge } from '../host/dsh-files.js'
+import { HostAccess } from '../host/access.js'
 import { createCommandRegistry } from '../commands/index.js'
 import { BotStore } from '../storage/bot-store.js'
 import { resolveBotStorePath } from '../storage/location.js'
@@ -87,6 +88,7 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
   const local = new AbortController()
   const lifetime = AbortSignal.any([signal, local.signal])
   let interactions: HostInteractions | undefined
+  let access: HostAccess | undefined
   try {
     const contexts: ReplyContextRepository = { getReplyContext: id => store.getReplyContext(id), putReplyContext: value => store.putReplyContext(value) }
     let fileService: FileIngress | undefined
@@ -111,11 +113,15 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       } else throw new BotError('CHANNEL_CONFIG', '启用的渠道尚未提供客户端工厂；微信真实连接须注入所选协议的客户端。')
       bindings.push({ ...deployment, adapter, authorization: { ...deployment, groupSessionMode: deployment.groupSessionMode ?? config.groupSessionMode } })
     }
-    interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs)
-    const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, { host, interactions }, options.dshFiles)
-    const bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore: options.fileStore })
+    let bot: ReturnType<typeof createBot> | undefined
+    interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs,
+      task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)))
+    const integration: { host: DshBotHost; interactions: HostInteractions; access?: HostAccess } = { host, interactions }
+    const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, options.dshFiles)
+    bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore: options.fileStore })
+    access = integration.access = new HostAccess(host, store, bot.auth)
     fileService = bot.application.services.files
     log.info('Bot 核心已启动，注册渠道数：' + bindings.length + '。')
     await bot.run(lifetime)
-  } finally { local.abort(); interactions?.close(); store.close() }
+  } finally { local.abort(); access?.close(); interactions?.close(); store.close() }
 }

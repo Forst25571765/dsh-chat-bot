@@ -8,6 +8,7 @@ import { SessionRouter } from '../../dist/core/session-router.js'
 import { DshHostGateway } from '../../dist/host/dsh-host-gateway.js'
 import { HostInteractions } from '../../dist/host/interactions.js'
 import { DshConversation, isControlMessage } from '../../dist/handlers/dsh.js'
+import { HostAccess } from '../../dist/host/access.js'
 
 export const message = (overrides = {}) => ({
   platform: 'qq', botId: 'app', chatType: 'direct', chatId: 'alice', senderId: 'alice',
@@ -35,6 +36,7 @@ export class ControlledHost {
   hooks = new Map()
   waitCalls = 0
   claims = 0
+  tools = { guard: check => { (this.toolGuards ??= []).push(check); return () => { this.toolGuards = this.toolGuards.filter(value => value !== check) } } }
   onTurn = async () => ({ text: '完成' })
   beforeBoundary
   workspaces = { get: id => id === 'w1' ? { sessionIds: [...this.sessions.keys()] } : undefined }
@@ -71,7 +73,11 @@ export class ControlledHost {
       const session = { id, turn: 0, open: null, events: [], running: false, pendingInput: [], done: Promise.resolve(), accepted: new Set() }
       session.agent = {
         id, session, get status() { return session.running ? 'running' : 'idle' },
-        ctx: { userQuestions: { attachWait: async function* (_agent, _callId, signal) {
+        ctx: { tools: {
+          get: name => ['web_search', 'web_fetch', 'bash', 'fs_read'].includes(name) ? { name } : undefined,
+          restrict: ({ allow }) => { session.allowedTools = allow; return () => {} },
+          guard: check => { (session.guards ??= []).push(check); return () => {} },
+        }, userQuestions: { attachWait: async function* (_agent, _callId, signal) {
           this.host.claims++
           try { yield { remainingMs: 1000 }; await abortWait(new Promise(() => {}), signal) }
           finally { this.host.claims-- }
@@ -145,20 +151,23 @@ export function setup(t, overrides = {}, host = new ControlledHost()) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-control-'))
   const path = join(dir, 'state.sqlite')
   const config = { workspaceId: 'w1', groupSessionMode: 'shared', allowedUserIds: ['alice', 'bob'], allowedGroupIds: ['group'],
-    adminUserIds: ['alice'], timeoutMs: 1000, replyTtlMs: 240000, recoveryIntervalMs: 100, interactionTimeoutMs: 1000, ...overrides }
-  let store, bridge, gateway, router, bot, controller
+    ownerUserId: 'alice', adminUserIds: [], timeoutMs: 1000, replyTtlMs: 240000, recoveryIntervalMs: 100, interactionTimeoutMs: 1000, ...overrides }
+  let store, bridge, gateway, router, bot, controller, access
   const channels = new Set()
   const logs = []
   const log = { info() {}, warn: value => logs.push(value), error: value => logs.push(value) }
   const wire = () => {
     store = new BotStore(path)
     controller = new AbortController()
-    bridge = new HostInteractions(host, store, controller.signal, config.interactionTimeoutMs)
-    gateway = new DshHostGateway(host, host.workspaces, store, { host, interactions: bridge })
+    bridge = new HostInteractions(host, store, controller.signal, config.interactionTimeoutMs,
+      task => Boolean(bot?.options.auth.allowed(task.message, ['chat.submit']) && bot.options.auth.isAdministrator(task.message)))
+    const integration = { host, interactions: bridge }
+    gateway = new DshHostGateway(host, host.workspaces, store, integration)
     router = new SessionRouter(config, store, gateway)
     bot = new DshConversation({ botId: 'app', config, router, gateway, store, log })
+    access = integration.access = new HostAccess(host, store, bot.options.auth)
   }
-  const close = () => { controller.abort(); bridge.close(); store.close() }
+  const close = () => { controller.abort(); access.close(); bridge.close(); store.close() }
   wire()
   t.after(async () => { for (const channel of channels) await channel.close(); close(); rmSync(dir, { recursive: true, force: true }) })
   const api = {

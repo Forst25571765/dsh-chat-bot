@@ -24,6 +24,7 @@ export class BotApplication {
     constructor(options) {
         this.options = options;
         options.store.bindBotIdentity(options.auth.botId, options.auth.identities());
+        options.router.setModeResolver(message => options.auth.modeFor(message));
         const dependencies = { ...options, commandLink: (id, args) => options.commands.render(id, args) };
         const files = new FileService(options.config, options.auth, options.fileStore);
         this.delivery = new DeliveryService(dependencies, files);
@@ -95,6 +96,8 @@ export class BotApplication {
             return item && this.delivery.packet(item);
         }
         const command = commands.get(event.commandId ?? '');
+        if (command?.id !== 'session.new')
+            auth.requireAdministrator(message);
         let record = existing ?? { id, routeKey: key, message, replyAddress: context?.replyAddress,
             phase: 'pending', commandId: event.commandId, args: event.args };
         store.saveCommand(record);

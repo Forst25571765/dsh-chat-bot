@@ -34,6 +34,7 @@ export interface BotConfig extends SessionPolicy {
 
 /** 旧部署配置由装配层转成分渠道策略。 */
 export interface LegacyBotConfig extends BotConfig {
+  readonly ownerUserId?: string
   readonly allowedUserIds: readonly string[]
   readonly allowedGroupIds: readonly string[]
   readonly adminUserIds?: readonly string[]

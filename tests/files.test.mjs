@@ -59,9 +59,9 @@ function outputBridge(store) {
   }
 }
 
-test('默认不授予文件权限，上传在读取字节前拒绝', async t => {
+test('显式关闭文件能力时，上传在读取字节前拒绝', async t => {
   const storage = new MemoryFiles()
-  const context = await setupBot(t, { fileStore: storage })
+  const context = await setupBot(t, { fileStore: storage, policies: policies().map(policy => ({ ...policy, permissions: basicPermissions })) })
   let consumed = false
   const content = async function* () { consumed = true; yield Buffer.from('private') }
   await assert.rejects(context.bot.application.services.files.receive(message(),

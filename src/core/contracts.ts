@@ -88,6 +88,9 @@ export interface ChannelAccessPolicy extends ChannelIdentity {
   readonly allowedUserIds: readonly string[]
   readonly allowedGroupIds: readonly string[]
   readonly adminUserIds?: readonly string[]
+  /** Bot 主人身份，与平台群管理员无关。 */
+  readonly ownerUserId?: string
+  readonly publicChat?: boolean
   readonly permissions?: readonly string[]
   readonly groupSessionMode?: 'shared' | 'per-user'
 }

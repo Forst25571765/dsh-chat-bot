@@ -5,6 +5,7 @@ import { ChannelRegistry } from '../core/channels.js';
 import { SessionRouter } from '../core/session-router.js';
 import { BotError } from '../core/errors.js';
 import { errorLabel } from '../core/ports/logging.js';
+import { HostAccess } from '../host/access.js';
 import { createCommandRegistry } from '../commands/index.js';
 import { BotStore } from '../storage/bot-store.js';
 import { resolveBotStorePath } from '../storage/location.js';
@@ -69,6 +70,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
     const local = new AbortController();
     const lifetime = AbortSignal.any([signal, local.signal]);
     let interactions;
+    let access;
     try {
         const contexts = { getReplyContext: id => store.getReplyContext(id), putReplyContext: value => store.putReplyContext(value) };
         let fileService;
@@ -99,15 +101,19 @@ export async function startDshBot(config, deployments, host, signal, log, option
                 throw new BotError('CHANNEL_CONFIG', '启用的渠道尚未提供客户端工厂；微信真实连接须注入所选协议的客户端。');
             bindings.push({ ...deployment, adapter, authorization: { ...deployment, groupSessionMode: deployment.groupSessionMode ?? config.groupSessionMode } });
         }
-        interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs);
-        const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, { host, interactions }, options.dshFiles);
-        const bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore: options.fileStore });
+        let bot;
+        interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs, task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)));
+        const integration = { host, interactions };
+        const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, options.dshFiles);
+        bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore: options.fileStore });
+        access = integration.access = new HostAccess(host, store, bot.auth);
         fileService = bot.application.services.files;
         log.info('Bot 核心已启动，注册渠道数：' + bindings.length + '。');
         await bot.run(lifetime);
     }
     finally {
         local.abort();
+        access?.close();
         interactions?.close();
         store.close();
     }

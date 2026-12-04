@@ -34,6 +34,7 @@ export class BotApplication {
 
   constructor(readonly options: BotApplicationOptions) {
     options.store.bindBotIdentity(options.auth.botId, options.auth.identities())
+    options.router.setModeResolver(message => options.auth.modeFor(message))
     const dependencies: ServiceDependencies = { ...options, commandLink: (id, args) => options.commands.render(id, args) }
     const files = new FileService(options.config, options.auth, options.fileStore)
     this.delivery = new DeliveryService(dependencies, files)
@@ -92,6 +93,7 @@ export class BotApplication {
     if (existing && (!sameMessage(existing.message, message) || existing.routeKey !== key)) throw new BotError('COMMAND_CONFLICT', '命令标识与原请求不一致。')
     if (existing?.phase === 'done') { const item = store.getOutbox(id); return item && this.delivery.packet(item) }
     const command = commands.get(event.commandId ?? '')
+    if (command?.id !== 'session.new') auth.requireAdministrator(message)
     let record: CommandRecord = existing ?? { id, routeKey: key, message, replyAddress: context?.replyAddress,
       phase: 'pending', commandId: event.commandId, args: event.args }
     store.saveCommand(record)

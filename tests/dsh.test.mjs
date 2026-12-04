@@ -19,6 +19,7 @@ const message = (overrides = {}) => ({
 })
 const config = (overrides = {}) => ({
   workspaceId: 'w1', groupSessionMode: 'shared', allowedUserIds: ['alice', 'bob'],
+  ownerUserId: 'alice', adminUserIds: ['bob'],
   allowedGroupIds: ['group'], dataDir: '/unused', timeoutMs: 5000, ...overrides,
 })
 function deferred() {
@@ -362,7 +363,7 @@ test('等待超时明确反馈并保留运行任务，后续消息不会进入�
   await context.host.sessions.values().next().value.done
 })
 
-test('审批等待仅引导到 DSH，新的 QQ 消息和审批命令不会被当成回答或新回合', async t => {
+test('未接入桥接的宿主交互引导到 DSH，旧审批命令不会被当成回答或新回合', async t => {
   const context = setup(t)
   const latch = deferred()
   context.host.onTurn = async (_request, session) => {
@@ -373,7 +374,7 @@ test('审批等待仅引导到 DSH，新的 QQ 消息和审批命令不会被当
   t.after(() => latch.resolve())
   assert.match((await deliver(context, [message()]))[0].text, /DSH 界面处理/)
   assert.match((await deliver(context, [message({ messageId: 'm2', text: '同意' })]))[0].text, /仍有任务/)
-  assert.match((await deliver(context, [message({ messageId: 'm3', text: '/approve' })]))[0].text, /用法/)
+  assert.match((await deliver(context, [message({ messageId: 'm3', text: '/approve' })]))[0].text, /未注册或已停用/)
   assert.equal(context.host.prompts.length, 1)
   latch.resolve()
   await context.host.sessions.values().next().value.done

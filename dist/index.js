@@ -3,7 +3,7 @@ import { readDeployment } from './runtime/config.js';
 import { startDshBot } from './runtime/create-bot.js';
 import { BotError } from './core/errors.js';
 export const name = 'dsh-chat-bot';
-export const inject = ['sessionController', 'workspaceRegistry', 'agents'];
+export const inject = ['sessionController', 'workspaceRegistry', 'agents', 'tools'];
 export function apply(ctx) {
     const deployment = readDeployment(process.env);
     if (!deployment) {

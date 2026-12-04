@@ -106,6 +106,7 @@ export interface ReplyContextRecord {
 export interface BotRepository {
     transaction<T>(operation: () => T): T;
     getBinding(key: string): SessionBinding | undefined;
+    bindingForSession(sessionId: string): SessionBinding | undefined;
     saveBinding(binding: SessionBinding): void;
     resetBinding(key: string, requestId: string): void;
     bindingHistory(key: string): SessionBinding[];

@@ -2,6 +2,7 @@ import type { BackendRepository } from '../core/ports/repositories.js';
 import type { DshCreateSessionRequest, DshGateway, DshInteractionResponse, DshSession, DshSubmitTaskRequest, DshTaskOutcome, DshTaskRef, DshTaskSnapshot } from './dsh-gateway.js';
 import type { HostControlContext, HostInteractions } from './interactions.js';
 import type { DshFileBridge } from './dsh-files.js';
+import type { HostAccess } from './access.js';
 export interface HostEvent {
     readonly type: string;
     readonly seq: number;
@@ -92,6 +93,7 @@ export declare class DshHostGateway implements DshGateway {
     constructor(controller: HostSessionController, workspaces: HostWorkspaceRegistry, store: BackendRepository, integration?: {
         readonly host: HostControlContext;
         readonly interactions: HostInteractions;
+        readonly access?: HostAccess;
     } | undefined, files?: DshFileBridge | undefined);
     get fileSupport(): {
         input: boolean;

@@ -18,7 +18,10 @@ export declare class SessionRouter {
     private readonly store;
     private readonly gateway;
     private readonly creationQueue;
+    private modeFor?;
     constructor(policy: SessionPolicy, store: SessionRepository, gateway: Pick<BackendGateway, 'createSession'>);
+    setModeResolver(resolve: (message: ChatMessage) => 'restricted' | 'operator'): void;
+    routeFor(message: ChatMessage): ConversationRoute;
     keyFor(message: ChatMessage): string;
     getOrCreate(message: ChatMessage, signal: AbortSignal): Promise<BackendSession>;
     reset(message: ChatMessage, requestId: string, signal: AbortSignal, assertIdle: (session: BackendSession) => Promise<void>): Promise<void>;

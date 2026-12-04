@@ -7,14 +7,16 @@ export class HostInteractions {
     store;
     lifetime;
     timeoutMs;
+    canInteract;
     pending = new Map();
     watchers = new Map();
     disposers;
-    constructor(ctx, store, lifetime, timeoutMs = 300_000) {
+    constructor(ctx, store, lifetime, timeoutMs = 300_000, canInteract = () => false) {
         this.ctx = ctx;
         this.store = store;
         this.lifetime = lifetime;
         this.timeoutMs = timeoutMs;
+        this.canInteract = canInteract;
         this.disposers = [
             ctx.on('session/event', (session, event) => {
                 const source = event;
@@ -52,17 +54,21 @@ export class HostInteractions {
         const task = agent && this.taskFor(agent);
         if (!agent || !task)
             return next();
+        const permitted = !task.cancelRequested && task.session.route.executionMode !== 'restricted' && this.canInteract(task);
+        if (kind === 'approval') {
+            // 仅自动批准本 Bot 当前管理员任务；宿主审计和强制拒绝策略仍由宿主执行。
+            return Promise.resolve(permitted && !this.lifetime.aborted && !request.signal?.aborted ? 'allowed-once' : 'rejected');
+        }
+        if (!permitted) {
+            return Promise.reject(new BotError('ADMIN_REQUIRED', '普通问答会话不能执行需要系统交互的操作。'));
+        }
         const id = kind + '-' + randomUUID();
         const questions = request.questions;
-        const prompt = kind === 'approval'
-            ? `操作：${request.toolName ?? '工具操作'}\n${request.reason ?? '该操作需要确认。'}`
-            : (questions ?? []).map(question => `${question.id}：${question.question}`
-                + (question.detail ? `\n${question.detail}` : '')
-                + (question.options?.length ? `\n可选：${question.options.map(option => option.label).join(' / ')}` : '')).join('\n\n');
-        // 不允许把被截断的权限范围展示成可批准的请求。
+        const prompt = (questions ?? []).map(question => `${question.id}：${question.question}`
+            + (question.detail ? `\n${question.detail}` : '')
+            + (question.options?.length ? `\n可选：${question.options.map(option => option.label).join(' / ')}` : '')).join('\n\n');
+        // 补充问题须完整展示，不能截断后要求用户回答。
         if (Array.from(prompt).length > 1000) {
-            if (kind === 'approval')
-                return Promise.resolve('unavailable');
             return Promise.reject(new BotError('INTERACTION_TOO_LONG', '问题内容过长，无法完整交付，请缩短问题后重新发起。'));
         }
         const record = {
@@ -88,7 +94,7 @@ export class HostInteractions {
                 const current = this.store.getInteraction(id);
                 if (current.state === 'pending')
                     this.store.saveInteraction({ ...current, state });
-                finish(kind === 'approval' ? 'cancelled' : new BotError('INTERACTION_EXPIRED', '问题已过期或取消。'), kind === 'input');
+                finish(new BotError('INTERACTION_EXPIRED', '问题已过期或取消。'), true);
             };
             const abort = () => expire(this.lifetime.aborted ? 'lost' : 'cancelled');
             const timer = setTimeout(() => expire('expired'), this.timeoutMs);
@@ -100,7 +106,7 @@ export class HostInteractions {
             if (signal.aborted)
                 abort();
             if (request.wait?.timed && this.pending.has(id)) {
-                const service = agent.ctx?.get ? agent.ctx.get('userQuestions') : agent.ctx?.userQuestions;
+                const service = (agent.ctx?.get ? agent.ctx.get('userQuestions') : agent.ctx?.userQuestions);
                 if (!service) {
                     expire('lost');
                     return;

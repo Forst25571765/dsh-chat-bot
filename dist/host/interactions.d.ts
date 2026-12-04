@@ -1,5 +1,6 @@
-import type { InteractionRepository, InteractionRecord } from '../core/ports/repositories.js';
+import type { InteractionRepository, InteractionRecord, TaskRecord } from '../core/ports/repositories.js';
 import type { DshInteractionResponse } from './dsh-gateway.js';
+import type { HostScopedTools } from './access.js';
 export interface HostAgent {
     readonly id: string;
     readonly session: {
@@ -7,7 +8,8 @@ export interface HostAgent {
     };
     readonly status: string;
     readonly ctx?: {
-        get?(name: 'userQuestions'): HostQuestionWaiter | undefined;
+        get?(name: string): unknown;
+        readonly tools?: HostScopedTools;
         readonly userQuestions?: HostQuestionWaiter;
     };
     cancel(cause: {
@@ -20,6 +22,7 @@ interface HostQuestionWaiter {
     attachWait(agent: HostAgent, callId: string, signal: AbortSignal): AsyncIterable<unknown>;
 }
 export interface HostControlContext {
+    readonly tools?: Pick<HostScopedTools, 'guard'>;
     readonly agents: {
         get(id: string): HostAgent | undefined;
         turnBoundaryOf(session: HostAgent['session']): {
@@ -37,10 +40,11 @@ export declare class HostInteractions {
     private readonly store;
     private readonly lifetime;
     private readonly timeoutMs;
+    private readonly canInteract;
     private readonly pending;
     private readonly watchers;
     private readonly disposers;
-    constructor(ctx: HostControlContext, store: InteractionRepository, lifetime: AbortSignal, timeoutMs?: number);
+    constructor(ctx: HostControlContext, store: InteractionRepository, lifetime: AbortSignal, timeoutMs?: number, canInteract?: (task: TaskRecord) => boolean);
     private taskFor;
     private capture;
     pendingFor(taskId: string): InteractionRecord[];

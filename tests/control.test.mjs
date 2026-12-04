@@ -43,13 +43,13 @@ test('同一平台消息标识不能从任务变为控制命令，或从控制�
   assert.equal(context.host.prompts.length, 1)
 })
 
-test('共享群 /new 需要管理员，按成员模式仅重置发言者自己的会话', async t => {
+test('普通成员 /new 仅重置自己的受限会话，不影响管理员的共享会话', async t => {
   for (const mode of ['shared', 'per-user']) {
     const context = setup(t, { groupSessionMode: mode })
     await context.deliver([group(), group({ senderId: 'bob', messageId: 'b1' })])
     const alice = context.store.getBinding(context.router.keyFor(group())).session.sessionId
     const reply = await context.deliver([group({ senderId: 'bob', messageId: 'new', text: '/new' })])
-    assert.match(reply[0].text, mode === 'shared' ? /管理员/ : /已切换/)
+    assert.match(reply[0].text, /已切换/)
     assert.equal(context.store.getBinding(context.router.keyFor(group())).session.sessionId, alice)
     if (mode === 'shared') assert.match((await context.deliver([group({ messageId: 'admin-new', text: '/new' })]))[0].text, /已切换/)
   }
@@ -76,7 +76,7 @@ test('同一监听中 /status 与 /stop 绕过长任务队列，/new 在任务�
 })
 
 test('共享群查询与停止只能定位本人任务，猜测其他人的 ID 不产生副作用', async t => {
-  const context = setup(t)
+  const context = setup(t, { adminUserIds: ['bob'] })
   const latch = deferred()
   context.host.onTurn = async () => { await latch.promise; return { text: 'done' } }
   t.after(() => latch.resolve())
@@ -159,36 +159,41 @@ test('宿主注入的 context 通知不视为排队任务，也不阻止新会�
   assert.equal(context.host.prompts.length, 1)
 })
 
-test('审批精确回答宿主回调，跨用户和跨聊天回答被拒绝，旧审批不可重放', async t => {
-  const context = setup(t, { allowedGroupIds: ['group', 'other'] })
-  context.host.onTurn = async (_request, session, signal) => ({ text: '决定：' + await context.host.approve(session, signal) })
+test('补充输入精确回答宿主回调，跨用户和跨聊天回答被拒绝，旧回答不可重放', async t => {
+  const context = setup(t, { allowedGroupIds: ['group', 'other'], adminUserIds: ['bob'] })
+  context.host.onTurn = async (_request, session, signal) => ({ text: JSON.stringify(await context.host.ask(session, signal,
+    [{ id: 'name', question: '名称？' }])) })
   const first = await context.deliver([group()])
-  assert.match(first[0].text, /\/approve approval-/)
+  assert.match(first[0].text, /\/input input-/)
   const interaction = context.bridge.pendingFor(requestIdFor(group()))[0]
-  const approved = group({ messageId: 'approve', text: `/approve ${interaction.id}` })
-  assert.match((await context.deliver([{ ...approved, senderId: 'bob', messageId: 'wrong-user' }]))[0].text, /不属于/)
-  assert.match((await context.deliver([{ ...approved, chatId: 'other', messageId: 'wrong-chat' }]))[0].text, /不属于/)
-  assert.deepEqual(context.host.decisions, [])
-  assert.match((await context.deliver([approved]))[0].text, /已提交/)
+  const answered = group({ messageId: 'answer', text: `/input ${interaction.id} Alice` })
+  assert.match((await context.deliver([{ ...answered, senderId: 'bob', messageId: 'wrong-user' }]))[0].text, /不属于/)
+  assert.match((await context.deliver([{ ...answered, chatId: 'other', messageId: 'wrong-chat' }]))[0].text, /不属于/)
+  assert.deepEqual(context.host.answers, [])
+  assert.match((await context.deliver([answered]))[0].text, /已提交/)
   await context.host.sessions.values().next().value.done
-  assert.deepEqual(context.host.decisions, ['allowed-once'])
-  assert.match((await context.deliver([{ ...approved, messageId: 'replay' }]))[0].text, /已完成|失效|过期/)
-  assert.deepEqual(context.host.decisions, ['allowed-once'])
+  assert.equal(context.host.answers[0].answers[0].custom, 'Alice')
+  assert.match((await context.deliver([{ ...answered, messageId: 'replay' }]))[0].text, /已完成|失效|过期/)
+  assert.equal(context.host.answers.length, 1)
   context.restart()
-  assert.deepEqual(await context.deliver([approved]), [])
+  assert.deepEqual(await context.deliver([answered]), [])
 })
 
-test('/deny 显式拒绝，/stop 使当前审批取消而不会授权', async t => {
-  for (const action of ['deny', 'stop']) {
-    const context = setup(t)
-    context.host.onTurn = async (_request, session, signal) => ({ text: String(await context.host.approve(session, signal)) })
-    await context.deliver([message()])
-    const interaction = context.bridge.pendingFor(requestIdFor(message()))[0]
-    await context.deliver([message({ messageId: 'control', text: action === 'stop' ? '/stop' : `/deny ${interaction.id}` })])
-    await context.host.sessions.values().next().value.done
-    assert.deepEqual(context.host.decisions, [action === 'deny' ? 'rejected' : 'cancelled'])
-    assert.notEqual(context.store.getInteraction(interaction.id).state, 'pending')
+test('旧审批命令不能回答补充问题，/stop 仍可取消等待', async t => {
+  const context = setup(t)
+  context.host.onTurn = async (_request, session, signal) => ({ text: JSON.stringify(await context.host.ask(session, signal,
+    [{ id: 'name', question: '名称？' }])) })
+  await context.deliver([message()])
+  const interaction = context.bridge.pendingFor(requestIdFor(message()))[0]
+  for (const command of ['approve', 'deny']) {
+    const reply = await context.deliver([message({ messageId: command, text: `\\${command} ${interaction.id}` })])
+    assert.match(reply[0].text, /未注册或已停用/)
+    assert.equal(context.bridge.pendingFor(requestIdFor(message())).length, 1)
   }
+  await context.deliver([message({ messageId: 'stop', text: '/stop' })])
+  await context.host.sessions.values().next().value.done
+  assert.deepEqual(context.host.answers, [])
+  assert.equal(context.store.getInteraction(interaction.id).state, 'cancelled')
 })
 
 test('补充输入按问题 ID 验证，错误回答不关闭等待，合法回答恢复同一回合', async t => {
@@ -223,18 +228,19 @@ test('timed 输入持有宿主等待声明，回答后释放；权限问题不�
 test('已经进入宿主 wait 后新产生的交互会唤醒 QQ 等待，不等到 30 秒边界', async t => {
   const context = setup(t)
   const begin = deferred()
-  context.host.onTurn = async (_request, session, signal) => { await begin.promise; return { text: String(await context.host.approve(session, signal)) } }
+  context.host.onTurn = async (_request, session, signal) => { await begin.promise; return { text: JSON.stringify(await context.host.ask(session, signal,
+    [{ id: 'name', question: '名称？' }])) } }
   const running = context.deliver([message()])
   await until(() => context.host.waitCalls > 0)
   begin.resolve()
   const replies = await running
-  assert.match(replies[0].text, /\/approve/)
+  assert.match(replies[0].text, /\/input/)
   const interaction = context.bridge.pendingFor(requestIdFor(message()))[0]
-  await context.deliver([message({ messageId: 'deny', text: `/deny ${interaction.id}` })])
+  await context.deliver([message({ messageId: 'answer', text: `/input ${interaction.id} Alice` })])
   await context.host.sessions.values().next().value.done
 })
 
-test('交互细节完整展示，超长权限请求不会以截断提示取得批准', async t => {
+test('补充问题完整展示，管理员审批直接通过且不生成手动提示', async t => {
   const context = setup(t)
   context.host.onTurn = async (_request, session, signal) => ({ text: JSON.stringify(await context.host.ask(session, signal,
     [{ id: 'q', question: '是否操作？', detail: '重要的操作范围说明' }])) })
@@ -246,52 +252,55 @@ test('交互细节完整展示，超长权限请求不会以截断提示取得�
   context.host.onTurn = async (_request, session, signal) => ({ text: String(await context.host.waterfall('approval/request',
     { agent: session.agent, toolName: 'test', reason: '范围'.repeat(1000), signal })) })
   const next = await context.deliver([message({ messageId: 'm2' })])
-  assert.equal(next[0].text, 'unavailable')
+  assert.equal(next[0].text, 'allowed-once')
   assert.equal(context.bridge.pendingFor(requestIdFor(message({ messageId: 'm2' }))).length, 0)
+  assert.equal(context.store.interactionsForTask(requestIdFor(message({ messageId: 'm2' }))).length, 0)
 })
 
 test('交互过期后回答被拒绝', async t => {
   for (const delayedReply of [false, true]) {
-    await t.test(delayedReply ? '回复延迟至审批过期' : '正常回复', async t => {
+    await t.test(delayedReply ? '回复延迟至问题过期' : '正常回复', async t => {
       const context = setup(t, { interactionTimeoutMs: 30 })
       const value = message()
       const taskId = requestIdFor(value)
-      context.host.onTurn = async (_request, session, signal) => ({ text: String(await context.host.approve(session, signal)) })
+      context.host.onTurn = async (_request, session, signal) => ({ text: JSON.stringify(await context.host.ask(session, signal,
+        [{ id: 'name', question: '名称？' }])) })
       await context.deliver([value], {
         send: delayedReply ? async () => {
           await until(() => context.store.interactionsForTask(taskId).some(interaction => interaction.state === 'expired'))
         } : undefined,
       })
-      // 回复处理较慢时审批可能已经过期，仍须能读取持久化的原审批 ID。
+      // 回复处理较慢时问题可能已经过期，仍须能读取持久化的原交互 ID。
       const [interaction] = context.store.interactionsForTask(taskId)
-      assert.ok(interaction, '应已生成并保存审批记录')
+      assert.ok(interaction, '应已生成并保存补充问题')
       if (delayedReply) assert.equal(interaction.state, 'expired')
       await until(() => context.store.getInteraction(interaction.id)?.state === 'expired')
       await context.host.sessions.values().next().value.done
       assert.equal(context.bridge.pendingFor(taskId).length, 0)
-      const reply = await context.deliver([message({ messageId: 'late', text: `/approve ${interaction.id}` })])
+      const reply = await context.deliver([message({ messageId: 'late', text: `/input ${interaction.id} Alice` })])
       assert.match(reply[0].text, /失效|过期|完成/)
-      assert.deepEqual(context.host.decisions, ['cancelled'])
+      assert.deepEqual(context.host.answers, [])
       assert.equal(context.store.getInteraction(interaction.id).state, 'expired')
     })
   }
 })
 
-test('插件重启不恢复旧审批的授权能力', async t => {
+test('插件重启不恢复旧补充问题的回答能力', async t => {
   const context = setup(t, { interactionTimeoutMs: 30_000 })
   const value = message()
-  context.host.onTurn = async (_request, session, signal) => ({ text: String(await context.host.approve(session, signal)) })
+  context.host.onTurn = async (_request, session, signal) => ({ text: JSON.stringify(await context.host.ask(session, signal,
+    [{ id: 'name', question: '名称？' }])) })
   await context.deliver([value])
   const [interaction] = context.store.interactionsForTask(requestIdFor(value))
-  assert.ok(interaction, '应已生成并保存审批记录')
+  assert.ok(interaction, '应已生成并保存补充问题')
   assert.equal(interaction.state, 'pending')
-  assert.ok(interaction.expiresAt > Date.now(), '重启前审批应尚未过期')
+  assert.ok(interaction.expiresAt > Date.now(), '重启前问题应尚未过期')
   context.restart()
   await context.host.sessions.values().next().value.done
   assert.equal(context.store.getInteraction(interaction.id).state, 'lost')
-  const reply = await context.deliver([message({ messageId: 'late', text: `/approve ${interaction.id}` })])
+  const reply = await context.deliver([message({ messageId: 'late', text: `/input ${interaction.id} Alice` })])
   assert.match(reply[0].text, /失效|过期|完成/)
-  assert.deepEqual(context.host.decisions, ['cancelled'])
+  assert.deepEqual(context.host.answers, [])
   assert.equal(context.store.getInteraction(interaction.id).state, 'lost')
 })
 
@@ -336,14 +345,15 @@ test('自动恢复循环跟踪稍后完成的任务，重复启动共用循环�
 
 test('超时后后台继续跟踪，用户回答提供的新回复上下文用于最终结果', async t => {
   const context = setup(t)
-  context.host.onTurn = async (_request, session, signal) => ({ text: String(await context.host.approve(session, signal)) })
+  context.host.onTurn = async (_request, session, signal) => ({ text: (await context.host.ask(session, signal,
+    [{ id: 'value', question: '补充内容？' }])).answers[0].custom })
   await context.deliver([message()])
   const interaction = context.bridge.pendingFor(requestIdFor(message()))[0]
-  await context.deliver([message({ messageId: 'fresh-reply', text: `/approve ${interaction.id}` })])
+  await context.deliver([message({ messageId: 'fresh-reply', text: `/input ${interaction.id} 后续结果` })])
   await context.host.sessions.values().next().value.done
   const output = recovered()
   await context.bot.recoverOnce(output.channel, new AbortController().signal)
-  assert.equal(output.sent.find(item => item.text === 'allowed-once').target.messageId, 'fresh-reply')
+  assert.equal(output.sent.find(item => item.text === '后续结果').target.messageId, 'fresh-reply')
 })
 
 test('回复上下文过期后不主动推送，/result 使用新消息取回完整任务结果', async t => {
@@ -381,6 +391,7 @@ test('授权撤销后恢复不会读取或发送原私聊任务结果', async t 
   await context.gateway.submitTask({ session, message: message(), requestId: requestIdFor(message()), replyAddress: address(message()) }, signal)
   await context.host.sessions.get(session.sessionId).done
   context.config.allowedUserIds = ['bob']
+  context.config.channels = [{ platform: 'qq', accountId: 'app', enabled: false, ownerUserId: 'alice', allowedUserIds: [], allowedGroupIds: [] }]
   context.restart()
   const output = recovered()
   await context.bot.recoverOnce(output.channel, signal)

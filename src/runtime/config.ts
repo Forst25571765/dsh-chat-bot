@@ -80,6 +80,7 @@ export function readDshBotConfig(env: NodeJS.ProcessEnv): LegacyBotConfig {
   const ttl = Number(env.QQ_REPLY_TTL_MS?.trim() || 240_000)
   if (!Number.isSafeInteger(ttl) || ttl < 1000 || ttl > 300_000) throw new BotError('CONFIG', '请将 QQ_REPLY_TTL_MS 设置为 1000 到 300000 之间的整数。')
   return { ...core, id: env.CHAT_BOT_ID?.trim(), allowedUserIds, allowedGroupIds: ids(env.QQ_ALLOWED_GROUP_IDS),
+    ownerUserId: env.QQ_OWNER_USER_ID?.trim() || (allowedUserIds.length === 1 ? allowedUserIds[0] : undefined),
     adminUserIds: ids(env.QQ_ADMIN_USER_IDS), replyTtlMs: ttl }
 }
 
@@ -89,15 +90,19 @@ export function readDeployment(env: NodeJS.ProcessEnv): { config: BotConfig; cha
     const qq = readQqConfig(env)
     const result: ChannelDeployment[] = []
     if (qq) result.push({ platform: 'qq', accountId: qq.appId, allowedUserIds: ids(env.QQ_ALLOWED_USER_IDS),
+      ownerUserId: env.QQ_OWNER_USER_ID?.trim(),
       allowedGroupIds: ids(env.QQ_ALLOWED_GROUP_IDS), adminUserIds: ids(env.QQ_ADMIN_USER_IDS),
       groupSessionMode: groupMode(env.QQ_GROUP_SESSION_MODE), replyTtlMs: Number(env.QQ_REPLY_TTL_MS || 240_000) })
     if (env.WEIXIN_BOT_ID?.trim()) result.push({ platform: 'weixin', accountId: env.WEIXIN_BOT_ID.trim(),
+      ownerUserId: env.WEIXIN_OWNER_USER_ID?.trim(),
       baseURL: env.WEIXIN_BOT_BASE_URL?.trim(), tokenRef: env.WEIXIN_BOT_TOKEN_REF?.trim(),
-      allowedUserIds: ids(env.WEIXIN_ALLOWED_USER_IDS), allowedGroupIds: [],
+      allowedUserIds: ids(env.WEIXIN_ALLOWED_USER_IDS), allowedGroupIds: [], adminUserIds: ids(env.WEIXIN_ADMIN_USER_IDS),
       replyTtlMs: env.WEIXIN_REPLY_TTL_MS ? Number(env.WEIXIN_REPLY_TTL_MS) : undefined })
     channels = result
   }
   if (!Array.isArray(channels)) throw new BotError('CONFIG', 'CHAT_BOT_CHANNELS 必须为渠道账号数组。')
+  channels = channels.map(channel => ({ ...channel, publicChat: channel?.publicChat ?? env.CHAT_BOT_PUBLIC_CHAT !== '0',
+    ownerUserId: channel?.ownerUserId || (Array.isArray(channel?.allowedUserIds) && channel.allowedUserIds.length === 1 ? channel.allowedUserIds[0] : undefined) }))
   const seen = new Set<string>()
   for (const channel of channels) {
     if (!channel || typeof channel.platform !== 'string' || !channel.platform || typeof channel.accountId !== 'string' || !channel.accountId
@@ -106,13 +111,15 @@ export function readDeployment(env: NodeJS.ProcessEnv): { config: BotConfig; cha
     if (seen.has(key)) throw new BotError('CONFIG', '同一渠道账号不能重复注册。')
     seen.add(key)
     if (channel.enabled === false) continue
-    if (!Array.isArray(channel.allowedUserIds) || !channel.allowedUserIds.length || !Array.isArray(channel.allowedGroupIds)
+    if (!Array.isArray(channel.allowedUserIds) || !Array.isArray(channel.allowedGroupIds)
+      || typeof channel.publicChat !== 'boolean' || !channel.ownerUserId || typeof channel.ownerUserId !== 'string'
+      || /\s/.test(channel.ownerUserId) || channel.ownerUserId === '*'
       || [channel.allowedUserIds, channel.allowedGroupIds, channel.adminUserIds ?? [], channel.permissions ?? []].some(values => !Array.isArray(values)
         || values.some(value => typeof value !== 'string' || !value || value === '*'))
       || (channel.replyTtlMs !== undefined && (!Number.isSafeInteger(channel.replyTtlMs) || channel.replyTtlMs <= 0
         || channel.replyTtlMs > Number.MAX_SAFE_INTEGER - Date.now()
         || (channel.platform === 'qq' && (channel.replyTtlMs < 1000 || channel.replyTtlMs > 300_000))))) {
-      throw new BotError('CONFIG', '启用的渠道须填写明确用户授权，群、权限和回复预算配置须合法。')
+      throw new BotError('CONFIG', '启用的渠道须设置明确的 ownerUserId（QQ_OWNER_USER_ID / WEIXIN_OWNER_USER_ID），群、权限和回复预算须合法。')
     }
     if (channel.groupSessionMode !== undefined) groupMode(channel.groupSessionMode)
   }

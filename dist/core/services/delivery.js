@@ -20,7 +20,7 @@ export class DeliveryService {
             if (interactions.length)
                 return interactions.map(interaction => {
                     const instruction = interaction.kind === 'approval'
-                        ? `同意：${this.options.commandLink('interaction.approve', interaction.interactionId)}\n拒绝：${this.options.commandLink('interaction.deny', interaction.interactionId)}`
+                        ? '当前 Bot 不提供手动审批入口，请检查后端审批配置。'
                         : `回答：${this.options.commandLink('interaction.input', interaction.interactionId + ' 回答内容')}\n多个问题请用 JSON 对象按问题 ID 回答。`;
                     return store.enqueueOutbox({
                         ...base, id: `${task.requestId}:interaction:${interaction.interactionId}`, interactionId: interaction.interactionId,

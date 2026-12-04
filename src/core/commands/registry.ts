@@ -23,7 +23,7 @@ export class CommandRegistry<Context = unknown> {
   private sealed = false
   readonly prefixes: readonly string[]
 
-  constructor(prefixes: readonly string[] = ['/']) {
+  constructor(prefixes: readonly string[] = ['/', '\\']) {
     if (!prefixes.length || prefixes.some(value => !value || value.length > 4 || /\s/.test(value))) {
       throw new BotError('COMMAND_PREFIX', '命令前缀须为 1 到 4 个非空白字符。')
     }

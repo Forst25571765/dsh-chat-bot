@@ -18,6 +18,7 @@ export function routeKey(route) {
     return JSON.stringify([
         route.workspaceId, route.platform, route.botId, route.chatType,
         route.chatId, route.threadId ?? '', route.memberId ? 'per-user' : 'shared', route.memberId ?? '',
+        ...(route.executionMode === 'restricted' ? ['restricted'] : []),
     ]);
 }
 /** 与工作区、策略无关的稳定投递身份。旧 qq- 前缀保留兼容，摘要始终包含真实平台和账号。 */
@@ -32,14 +33,21 @@ export class SessionRouter {
     store;
     gateway;
     creationQueue = new KeyedQueue();
+    modeFor;
     constructor(policy, store, gateway) {
         this.policy = policy;
         this.store = store;
         this.gateway = gateway;
     }
-    keyFor(message) { return routeKey(routeFor(message, this.policy)); }
-    getOrCreate(message, signal) {
+    setModeResolver(resolve) { this.modeFor = resolve; }
+    routeFor(message) {
         const route = routeFor(message, this.policy);
+        return this.modeFor?.(message) === 'restricted'
+            ? { ...route, executionMode: 'restricted', ...(message.chatType === 'group' ? { memberId: message.senderId } : {}) } : route;
+    }
+    keyFor(message) { return routeKey(this.routeFor(message)); }
+    getOrCreate(message, signal) {
+        const route = this.routeFor(message);
         const key = routeKey(route);
         return this.creationQueue.run(key, async () => {
             signal.throwIfAborted();

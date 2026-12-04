@@ -17,7 +17,7 @@ export async function startQq(config: QqConfig, signal: AbortSignal, log: Log, h
 /** 兼容旧 QQ 启动调用，核心和存储由统一运行时创建。 */
 export async function startDshQq(qq: QqConfig, config: LegacyBotConfig, host: DshBotHost, signal: AbortSignal, log: Log): Promise<void> {
   await startDshBot(config, [{ platform: 'qq', accountId: qq.appId, allowedUserIds: config.allowedUserIds,
-    allowedGroupIds: config.allowedGroupIds, adminUserIds: config.adminUserIds,
+    allowedGroupIds: config.allowedGroupIds, adminUserIds: config.adminUserIds, ownerUserId: config.ownerUserId,
     groupSessionMode: config.groupSessionMode, replyTtlMs: config.replyTtlMs }], host, signal, log,
   { env: { QQ_BOT_APP_SECRET: qq.appSecret } })
 }

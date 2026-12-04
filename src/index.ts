@@ -8,7 +8,7 @@ import type { FileStore } from './core/ports/files.js'
 import type { DshFileBridge } from './host/dsh-files.js'
 
 export const name = 'dsh-chat-bot'
-export const inject = ['sessionController', 'workspaceRegistry', 'agents']
+export const inject = ['sessionController', 'workspaceRegistry', 'agents', 'tools']
 
 interface PluginContext extends DshBotHost {
   readonly logger: Log

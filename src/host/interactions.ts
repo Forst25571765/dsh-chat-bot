@@ -3,13 +3,15 @@ import { BotError } from '../core/errors.js'
 import type { InteractionRepository, InputQuestion, InteractionRecord, TaskRecord } from '../core/ports/repositories.js'
 import type { DshInteractionResponse } from './dsh-gateway.js'
 import { object, type HostEvent } from './dsh-host-gateway.js'
+import type { HostScopedTools } from './access.js'
 
 export interface HostAgent {
   readonly id: string
   readonly session: { readonly id: string }
   readonly status: string
   readonly ctx?: {
-    get?(name: 'userQuestions'): HostQuestionWaiter | undefined
+    get?(name: string): unknown
+    readonly tools?: HostScopedTools
     readonly userQuestions?: HostQuestionWaiter
   }
   cancel(cause: { kind: 'user' }, options: { keepInbox: true }): void
@@ -20,6 +22,7 @@ interface HostQuestionWaiter {
 }
 
 export interface HostControlContext {
+  readonly tools?: Pick<HostScopedTools, 'guard'>
   readonly agents: {
     get(id: string): HostAgent | undefined
     turnBoundaryOf(session: HostAgent['session']): { readonly openTurnStartSeq: number | null; readonly lastTurn: number }
@@ -48,7 +51,8 @@ export class HostInteractions {
   private readonly disposers: (() => unknown)[]
 
   constructor(private readonly ctx: HostControlContext, private readonly store: InteractionRepository,
-    private readonly lifetime: AbortSignal, private readonly timeoutMs = 300_000) {
+    private readonly lifetime: AbortSignal, private readonly timeoutMs = 300_000,
+    private readonly canInteract: (task: TaskRecord) => boolean = () => false) {
     this.disposers = [
       ctx.on('session/event', (session, event) => {
         const source = event as HostEvent
@@ -80,16 +84,21 @@ export class HostInteractions {
     const agent = request.agent
     const task = agent && this.taskFor(agent)
     if (!agent || !task) return next()
+    const permitted = !task.cancelRequested && task.session.route.executionMode !== 'restricted' && this.canInteract(task)
+    if (kind === 'approval') {
+      // 仅自动批准本 Bot 当前管理员任务；宿主审计和强制拒绝策略仍由宿主执行。
+      return Promise.resolve(permitted && !this.lifetime.aborted && !request.signal?.aborted ? 'allowed-once' : 'rejected')
+    }
+    if (!permitted) {
+      return Promise.reject(new BotError('ADMIN_REQUIRED', '普通问答会话不能执行需要系统交互的操作。'))
+    }
     const id = kind + '-' + randomUUID()
     const questions = request.questions
-    const prompt = kind === 'approval'
-      ? `操作：${request.toolName ?? '工具操作'}\n${request.reason ?? '该操作需要确认。'}`
-      : (questions ?? []).map(question => `${question.id}：${question.question}`
-        + (question.detail ? `\n${question.detail}` : '')
-        + (question.options?.length ? `\n可选：${question.options.map(option => option.label).join(' / ')}` : '')).join('\n\n')
-    // 不允许把被截断的权限范围展示成可批准的请求。
+    const prompt = (questions ?? []).map(question => `${question.id}：${question.question}`
+      + (question.detail ? `\n${question.detail}` : '')
+      + (question.options?.length ? `\n可选：${question.options.map(option => option.label).join(' / ')}` : '')).join('\n\n')
+    // 补充问题须完整展示，不能截断后要求用户回答。
     if (Array.from(prompt).length > 1000) {
-      if (kind === 'approval') return Promise.resolve('unavailable')
       return Promise.reject(new BotError('INTERACTION_TOO_LONG', '问题内容过长，无法完整交付，请缩短问题后重新发起。'))
     }
     const record: InteractionRecord = {
@@ -111,7 +120,7 @@ export class HostInteractions {
       const expire = (state: 'expired' | 'cancelled' | 'lost') => {
         const current = this.store.getInteraction(id)!
         if (current.state === 'pending') this.store.saveInteraction({ ...current, state })
-        finish(kind === 'approval' ? 'cancelled' : new BotError('INTERACTION_EXPIRED', '问题已过期或取消。'), kind === 'input')
+        finish(new BotError('INTERACTION_EXPIRED', '问题已过期或取消。'), true)
       }
       const abort = () => expire(this.lifetime.aborted ? 'lost' : 'cancelled')
       const timer = setTimeout(() => expire('expired'), this.timeoutMs)
@@ -121,7 +130,7 @@ export class HostInteractions {
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
       if (request.wait?.timed && this.pending.has(id)) {
-        const service = agent.ctx?.get ? agent.ctx.get('userQuestions') : agent.ctx?.userQuestions
+        const service = (agent.ctx?.get ? agent.ctx.get('userQuestions') : agent.ctx?.userQuestions) as HostQuestionWaiter | undefined
         if (!service) { expire('lost'); return }
         void (async () => {
           try { for await (const _frame of service.attachWait(agent, request.wait!.callId, signal)) { /* 持有宿主等待声明。 */ } }

@@ -7,6 +7,7 @@ import { BotStore } from '../../dist/storage/bot-store.js'
 import { DshHostGateway } from '../../dist/host/dsh-host-gateway.js'
 import { HostInteractions } from '../../dist/host/interactions.js'
 import { createBot } from '../../dist/runtime/create-bot.js'
+import { HostAccess } from '../../dist/host/access.js'
 
 export async function until(predicate, timeout = 1500) {
   const end = Date.now() + timeout
@@ -49,22 +50,26 @@ export async function setupBot(t, options = {}) {
   const store = new BotStore(join(directory, 'state.sqlite'))
   const controller = new AbortController()
   const host = options.host ?? new ControlledHost()
-  const bridge = new HostInteractions(host, store, controller.signal, 1000)
-  const gateway = new DshHostGateway(host, host.workspaces, store, { host, interactions: bridge }, options.dshFiles)
+  let bot
+  const bridge = new HostInteractions(host, store, controller.signal, 1000,
+    task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)))
+  const integration = { host, interactions: bridge }
+  const gateway = new DshHostGateway(host, host.workspaces, store, integration, options.dshFiles)
   const qq = new FakeChannel('qq', 'qq-app')
   const weixin = new FakeChannel('weixin', 'wx-app')
   const policies = options.policies ?? [qq, weixin].map(channel => ({ ...channel.identity,
-    allowedUserIds: ['alice', 'bob'], allowedGroupIds: ['group'], adminUserIds: ['alice'] }))
+    ownerUserId: 'alice', allowedUserIds: ['alice', 'bob'], allowedGroupIds: ['group'], adminUserIds: [] }))
   const bindings = options.onlyWeixin ? [{ ...weixin.identity, adapter: weixin, authorization: policies.find(policy => policy.platform === 'weixin') }]
     : [{ ...qq.identity, adapter: qq, authorization: policies.find(policy => policy.platform === 'qq') },
       { ...weixin.identity, adapter: weixin, authorization: policies.find(policy => policy.platform === 'weixin') }]
   const config = { id: 'test-bot', workspaceId: 'w1', groupSessionMode: 'shared', dataDir: directory,
     timeoutMs: 1000, recoveryIntervalMs: 100, interactionTimeoutMs: 1000, ...options.config }
   const logs = []
-  const bot = createBot({ config, store, gateway, channels: bindings, commands: options.commands, fileStore: options.fileStore,
+  bot = createBot({ config, store, gateway, channels: bindings, commands: options.commands, fileStore: options.fileStore,
     log: { info() {}, warn: value => logs.push(value), error: value => logs.push(value) } })
+  const access = integration.access = new HostAccess(host, store, bot.auth)
   const running = bot.run(controller.signal)
   await Promise.all(bindings.map(binding => binding.adapter.started.promise))
-  t.after(async () => { controller.abort(); await running; bridge.close(); store.close(); rmSync(directory, { recursive: true, force: true }) })
+  t.after(async () => { controller.abort(); await running; access.close(); bridge.close(); store.close(); rmSync(directory, { recursive: true, force: true }) })
   return { bot, config, store, host, bridge, gateway, controller, qq, weixin, policies, directory, logs }
 }

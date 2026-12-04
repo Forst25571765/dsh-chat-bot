@@ -51,6 +51,8 @@ const inputOf = request => {
   return message?.content.filter(part => part.type === 'text').map(part => part.text).join('\n')
 }
 let cancelStarted
+let operationCalls = 0
+const roleChecks = []
 const cancellation = new Promise(resolve => { cancelStarted = resolve })
 
 class Adapter extends LlmAdapter {
@@ -63,6 +65,15 @@ class Adapter extends LlmAdapter {
     // 标题等辅助请求也可能调用模型，答案按输入区分，不依赖总调用次数。
     let text = contains(options, 'second-smoke-input') ? 'real-host-answer-2' : 'real-host-answer-1'
     const input = inputOf(options)
+    if (input === 'role-tool-smoke') {
+      const agent = ctx.agents.requireInitiator()
+      const tools = agent.ctx.get('tools')
+      const result = await tools.execute({ agent, signal: options.signal,
+        calls: [{ type: 'tool-call', id: 'role-call-' + requests.length, name: 'bot_smoke_operation', arguments: '{}' }] })
+      roleChecks.push({ sessionId: agent.id, result: result.results[0].result,
+        visible: ctx.tools.get('bot_smoke_operation', agent) !== undefined })
+      text = result.results[0].result.isError ? 'operation-denied' : 'operation-allowed'
+    }
     if (input === 'approval-smoke-input') {
       const agent = ctx.agents.requireInitiator()
       const decision = await agent.ctx.get('approval').request({ agent, toolName: 'smoke-tool', reason: '确认内存中的测试操作', signal: options.signal })
@@ -88,7 +99,8 @@ class Adapter extends LlmAdapter {
   }
 }
 
-let ctx, store, interactions, lifetime
+let ctx, store, interactions, lifetime, bot
+const canInteract = task => Boolean(bot?.options.auth.allowed(task.message, ['chat.submit']) && bot.options.auth.isAdministrator(task.message))
 try {
   const runtime = await runProfile({
     environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: process.env }]),
@@ -105,12 +117,12 @@ try {
   mkdirSync(join(dir, 'workspace'))
   const workspace = await ctx.workspaceRegistry.create(join(dir, 'workspace'))
   const settings = {
-    workspaceId: workspace.id, presetId: 'minimal', groupSessionMode: 'shared',
+    workspaceId: workspace.id, presetId: 'minimal', groupSessionMode: 'shared', ownerUserId: 'alice',
     allowedUserIds: ['alice'], allowedGroupIds: [], dataDir: join(dir, 'bot'), timeoutMs: 10_000,
   }
   store = new BotStore(join(dir, 'bot', 'state.sqlite'))
   lifetime = new AbortController()
-  interactions = new HostInteractions(ctx, store, lifetime.signal, 10_000)
+  interactions = new HostInteractions(ctx, store, lifetime.signal, 10_000, canInteract)
   let gateway = new DshHostGateway(ctx.sessionController, ctx.workspaceRegistry, store, { host: ctx, interactions })
   let router = new SessionRouter(settings, store, gateway)
   const message = {
@@ -119,7 +131,7 @@ try {
   }
   const session = await router.getOrCreate(message, AbortSignal.timeout(10_000))
   await ctx.sessionController.selectModel({ sessionId: session.sessionId, provider: 'local-smoke', model: 'local' })
-  let bot = new DshConversation({ botId: 'app', config: settings, router, gateway, store, log: console })
+  bot = new DshConversation({ botId: 'app', config: settings, router, gateway, store, log: console })
   const replies = []
   const channel = { async listen(receive) {
     await receive({ message, reply: async text => replies.push(text) })
@@ -139,17 +151,11 @@ try {
   }
   const approvalMessage = { ...message, text: 'approval-smoke-input', messageId: 'approval' }
   const approvalReply = await send(approvalMessage.text, approvalMessage.messageId)
-  if (!approvalReply[0]?.includes('/approve')) {
-    const history = await ctx.sessionController.events({ address: { kind: 'session', sessionId: session.sessionId }, maxMessages: 5 }, AbortSignal.timeout(5000))
-    console.error('审批检查的宿主结束原因：', history.records.filter(value => value.event.type === 'turn/end').at(-1)?.event.data.reason)
-  }
-  assert.match(approvalReply[0], /\/approve/)
-  const approval = interactions.pendingFor(requestIdFor(approvalMessage))[0]
-  assert.ok(approval)
-  assert.match((await send('/approve ' + approval.id, 'approve-command'))[0], /已提交/)
-  await ctx.agents.get(session.sessionId).whenIdle()
-  assert.equal((await gateway.getTask({ workspaceId: workspace.id, sessionId: session.sessionId, runId: requestIdFor(approvalMessage) }, AbortSignal.timeout(5000))).text,
-    'real-host-approval-allowed-once')
+  assert.equal(approvalReply[0], 'real-host-approval-allowed-once')
+  assert.equal(interactions.pendingFor(requestIdFor(approvalMessage)).length, 0)
+  assert.equal(store.interactionsForTask(requestIdFor(approvalMessage)).length, 0)
+  assert.match((await send('\\approve old-id', 'removed-approve'))[0], /未注册或已停用/)
+  assert.match((await send('/deny old-id', 'removed-deny'))[0], /未注册或已停用/)
   ctx.agents.get(session.sessionId).ctx.get('approval').setPolicy(ctx.agents.get(session.sessionId), 'never')
   assert.equal((await send('approval-smoke-input', 'never-approval'))[0], 'real-host-approval-rejected')
   assert.equal(interactions.pendingFor(requestIdFor({ ...message, messageId: 'never-approval' })).length, 0)
@@ -187,7 +193,7 @@ try {
   lifetime.abort(); interactions.close(); store.close()
   store = new BotStore(join(dir, 'bot', 'state.sqlite'))
   lifetime = new AbortController()
-  interactions = new HostInteractions(ctx, store, lifetime.signal, 10_000)
+  interactions = new HostInteractions(ctx, store, lifetime.signal, 10_000, canInteract)
   gateway = new DshHostGateway(ctx.sessionController, ctx.workspaceRegistry, store, { host: ctx, interactions })
   router = new SessionRouter(settings, store, gateway)
   bot = new DshConversation({ botId: 'app', config: settings, router, gateway, store, log: console })
@@ -215,13 +221,19 @@ try {
       finally { wxListening = false }
     },
     async sendText(target, text) {
-      assert.equal(target.userId, 'alice')
+      assert.ok(['alice', 'bob'].includes(target.userId))
       assert.equal(target.contextToken, 'private-smoke-context')
       wxSent.push(text)
     },
   }))
   ctx.provide('botCommands', [{ id: 'smoke.ping', name: 'ping', description: '宿主扩展命令',
     permissions: ['help.read'], execution: 'control', execute: () => 'native-extension-ok' }])
+  ctx.tools.register({ name: 'bot_smoke_operation', description: '测试执行权限的无副作用工具',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    output: { schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
+      render: () => [{ type: 'text', text: 'operation-ok' }] },
+    async execute() { operationCalls++; return { ok: true } },
+  })
   const nativeFileBody = Buffer.from('%PDF private native fixture')
   const nativeFiles = new Map([['native-input-pdf', { id: 'native-input-pdf', name: 'source.pdf', mediaType: 'application/pdf',
     sizeBytes: nativeFileBody.byteLength, createdAt: Date.now(),
@@ -251,15 +263,16 @@ try {
   process.env.CHAT_BOT_ID = 'native-weixin-smoke'
   process.env.CHAT_BOT_WORKSPACE_ID = workspace.id
   process.env.CHAT_BOT_DATA_DIR = join(dir, 'weixin-plugin')
-  process.env.CHAT_BOT_CHANNELS = JSON.stringify([{ platform: 'weixin', accountId: 'wx-smoke', allowedUserIds: ['alice'],
+  const wxDeployment = [{ platform: 'weixin', accountId: 'wx-smoke', ownerUserId: 'alice', adminUserIds: [], allowedUserIds: ['alice'],
     permissions: ['help.read', 'chat.submit', 'session.reset', 'task.read', 'memory.read', 'memory.write', 'file.read', 'file.send'],
-    allowedGroupIds: [], baseURL: 'https://example.invalid', tokenRef: 'SMOKE_WX_TOKEN' }])
-  const wxPlugin = ctx.plugin(plugin)
+    allowedGroupIds: [], baseURL: 'https://example.invalid', tokenRef: 'SMOKE_WX_TOKEN' }]
+  process.env.CHAT_BOT_CHANNELS = JSON.stringify(wxDeployment)
+  let wxPlugin = ctx.plugin(plugin)
   await wxPlugin.inertia
   await waitFor(() => wxReceive)
-  const wxSend = async (text, messageId, attachments) => {
+  const wxSend = async (text, messageId, attachments, senderId = 'alice') => {
     const before = wxSent.length
-    await wxReceive({ senderId: 'alice', messageId, text, attachments, replyTarget: { userId: 'alice', contextToken: 'private-smoke-context' } })
+    await wxReceive({ senderId, messageId, text, attachments, replyTarget: { userId: senderId, contextToken: 'private-smoke-context' } })
     await waitFor(() => wxSent.length > before)
     await delay(5)
     return wxSent.at(-1)
@@ -276,9 +289,29 @@ try {
     '文件桥内容必须进入真实 DSH 回合')
   assert.ok(nativeFiles.has('native-output-pdf'), '输出须通过宿主文件桥登记')
   assert.ok(!requests.some(request => contains(request, '%PDF private native fixture')), '附件二进制不直接进入模型消息')
+  assert.equal(await wxSend('role-tool-smoke', 'ordinary-tool', undefined, 'bob'), 'operation-denied')
+  assert.equal(operationCalls, 0)
+  assert.equal(roleChecks.at(-1).visible, false, '普通会话不应显示操作工具')
+  assert.match(await wxSend('/help', 'ordinary-command', undefined, 'bob'), /管理员/)
+  assert.equal(await wxSend('approval-smoke-input', 'ordinary-approval', undefined, 'bob'), 'real-host-approval-rejected')
+  assert.match(await wxSend('\\new', 'ordinary-new', undefined, 'bob'), /已切换/)
+  assert.match(await wxSend('\\admin add bob', 'unregistered-admin'), /未注册或已停用/)
   await wxPlugin.dispose()
   assert.equal(wxListening, false)
-  console.log('DSH 0.2.2-rc.5 宿主检查通过：加载卸载、多轮、切换、状态、停止、审批、补充输入与恢复、无 QQ 的微信插件装配、扩展命令、记忆及文件桥接；never 策略保持拒绝。')
+  wxReceive = undefined
+  wxDeployment[0].adminUserIds = ['bob']
+  process.env.CHAT_BOT_CHANNELS = JSON.stringify(wxDeployment)
+  wxPlugin = ctx.plugin(plugin)
+  await wxPlugin.inertia
+  await waitFor(() => wxReceive)
+  assert.equal(await wxSend('role-tool-smoke', 'operator-tool', undefined, 'bob'), 'operation-allowed')
+  assert.equal(operationCalls, 1)
+  assert.equal(roleChecks.at(-1).visible, true)
+  assert.notEqual(roleChecks[0].sessionId, roleChecks[1].sessionId)
+  assert.equal(await wxSend('approval-smoke-input', 'admin-approval', undefined, 'bob'), 'real-host-approval-allowed-once')
+  await wxPlugin.dispose()
+  assert.equal(wxListening, false)
+  console.log('DSH 0.2.2-rc.5 宿主检查通过：管理员自动审批、普通用户审批拒绝、旧审批命令移除；文字、补充输入、记忆、文件桥接及工具/会话隔离正常；never 策略保持拒绝。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1

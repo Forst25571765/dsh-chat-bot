@@ -13,6 +13,6 @@ export async function startQq(config, signal, log, handler = echo, options = {})
 /** 兼容旧 QQ 启动调用，核心和存储由统一运行时创建。 */
 export async function startDshQq(qq, config, host, signal, log) {
     await startDshBot(config, [{ platform: 'qq', accountId: qq.appId, allowedUserIds: config.allowedUserIds,
-            allowedGroupIds: config.allowedGroupIds, adminUserIds: config.adminUserIds,
+            allowedGroupIds: config.allowedGroupIds, adminUserIds: config.adminUserIds, ownerUserId: config.ownerUserId,
             groupSessionMode: config.groupSessionMode, replyTtlMs: config.replyTtlMs }], host, signal, log, { env: { QQ_BOT_APP_SECRET: qq.appSecret } });
 }

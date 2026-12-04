@@ -7,6 +7,7 @@ export declare class BotStore implements BotRepository {
     private closed;
     constructor(path: string);
     getBinding(key: string): SessionBinding | undefined;
+    bindingForSession(sessionId: string): SessionBinding | undefined;
     saveBinding(binding: SessionBinding): void;
     transaction<T>(operation: () => T): T;
     private archiveBinding;

@@ -123,7 +123,9 @@ export class TaskService {
                 return;
             log.error('后端消息处理失败：' + errorLabel(error));
             const text = timeout.aborted
-                ? `等待结果超时，任务可能仍在运行。可用 ${this.options.commandLink('task.status')} 查询，完成后会在回复上下文有效时自动回传；也可用 ${this.options.commandLink('task.result')} 取回结果。`
+                ? auth.isAdministrator(message)
+                    ? `等待结果超时，任务可能仍在运行。可用 ${this.options.commandLink('task.status')} 查询，完成后会在回复上下文有效时自动回传；也可用 ${this.options.commandLink('task.result')} 取回结果。`
+                    : '等待回复超时，任务可能仍在处理；完成后会在回复上下文有效时回传，必要时请联系 Bot 主人检查宿主任务。'
                 : publicError(error);
             const task = store.getTask(requestId);
             if (!task)

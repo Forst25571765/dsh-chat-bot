@@ -32,6 +32,7 @@ export function routeKey(route: ConversationRoute): string {
   return JSON.stringify([
     route.workspaceId, route.platform, route.botId, route.chatType,
     route.chatId, route.threadId ?? '', route.memberId ? 'per-user' : 'shared', route.memberId ?? '',
+    ...(route.executionMode === 'restricted' ? ['restricted'] : []),
   ])
 }
 
@@ -45,6 +46,7 @@ export function requestIdFor(message: ChatMessage): string {
 
 export class SessionRouter {
   private readonly creationQueue = new KeyedQueue()
+  private modeFor?: (message: ChatMessage) => 'restricted' | 'operator'
 
   constructor(
     readonly policy: SessionPolicy,
@@ -52,10 +54,18 @@ export class SessionRouter {
     private readonly gateway: Pick<BackendGateway, 'createSession'>,
   ) {}
 
-  keyFor(message: ChatMessage): string { return routeKey(routeFor(message, this.policy)) }
+  setModeResolver(resolve: (message: ChatMessage) => 'restricted' | 'operator'): void { this.modeFor = resolve }
+
+  routeFor(message: ChatMessage): ConversationRoute {
+    const route = routeFor(message, this.policy)
+    return this.modeFor?.(message) === 'restricted'
+      ? { ...route, executionMode: 'restricted', ...(message.chatType === 'group' ? { memberId: message.senderId } : {}) } : route
+  }
+
+  keyFor(message: ChatMessage): string { return routeKey(this.routeFor(message)) }
 
   getOrCreate(message: ChatMessage, signal: AbortSignal): Promise<BackendSession> {
-    const route = routeFor(message, this.policy)
+    const route = this.routeFor(message)
     const key = routeKey(route)
     return this.creationQueue.run(key, async () => {
       signal.throwIfAborted()

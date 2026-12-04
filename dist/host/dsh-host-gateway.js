@@ -48,13 +48,17 @@ export class DshHostGateway {
     }
     async createSession(request, signal) {
         signal.throwIfAborted();
+        if (request.route.executionMode === 'restricted' && !this.integration?.access)
+            throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。');
         this.assertWorkspace(request.route.workspaceId);
         // 只对尚未提交消息的创建意图调用 create；已有活动绑定直接复用。
         const created = await abortable(this.controller.create({
             workspaceId: request.route.workspaceId, sessionId: request.sessionId, agentPreset: request.presetId,
         }), signal);
         this.assertWorkspace(request.route.workspaceId, created.sessionId);
-        return { sessionId: created.sessionId, route: request.route, presetId: created.agentPreset };
+        const session = { sessionId: created.sessionId, route: request.route, presetId: created.agentPreset };
+        this.integration?.access?.prepare(session);
+        return session;
     }
     async submitTask(request, signal) {
         signal.throwIfAborted();
@@ -86,6 +90,8 @@ export class DshHostGateway {
             throw new BotError('ROUTE_MISMATCH', '会话不属于该聊天绑定，已拒绝提交。');
         }
         this.assertWorkspace(route.workspaceId, session.sessionId);
+        if (route.executionMode === 'restricted' && !this.integration?.access)
+            throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。');
         const existing = this.store.getTask(requestId);
         if (existing) {
             if (existing.session.sessionId !== session.sessionId || existing.routeKey !== routeKey(route)
@@ -103,6 +109,7 @@ export class DshHostGateway {
             }
         }
         const state = await this.controller.state({ sessionId: session.sessionId }, signal);
+        this.integration?.access?.prepare(session);
         if (state.running || state.pendingInput.length || hasQueuedWork(state)) {
             throw new BotError('SESSION_BUSY', '当前会话仍有任务运行或等待交互，请先在 DSH 界面处理。');
         }
@@ -177,7 +184,10 @@ export class DshHostGateway {
         const record = this.record(task);
         if (record.phase === 'finished' && record.outcome)
             return record.outcome;
+        if (record.session.route.executionMode === 'restricted' && !this.integration?.access)
+            throw new BotError('HOST_ACCESS_UNAVAILABLE', '受限任务缺少执行守卫，已停止恢复。');
         const state = await this.controller.state({ sessionId: task.sessionId }, signal);
+        this.integration?.access?.prepare(record.session);
         const events = await this.eventsAfter(task.sessionId, record.afterSeq, state.cursor, signal);
         let currentTurn;
         let ownTurn = record.turn;
@@ -267,6 +277,7 @@ export class DshHostGateway {
     async isSessionBusy(session, signal) {
         this.assertWorkspace(session.route.workspaceId, session.sessionId);
         const state = await this.controller.state({ sessionId: session.sessionId }, signal);
+        this.integration?.access?.prepare(session);
         return state.running || hasQueuedWork(state) || !!state.pendingInput.length
             || this.store.pendingTasksForSession(session.sessionId).some(task => !!this.integration?.interactions.pendingFor(task.requestId).length);
     }

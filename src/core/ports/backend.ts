@@ -8,6 +8,8 @@ export interface ConversationRoute extends Pick<
   readonly workspaceId: string
   /** 群按成员隔离时填写；群共享和私聊省略。不能使用昵称代替。 */
   readonly memberId?: string
+  /** 缺省为管理员操作路线；受限会话使用独立绑定键。 */
+  readonly executionMode?: 'restricted'
 }
 
 export interface CreateSessionRequest {

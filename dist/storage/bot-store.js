@@ -109,6 +109,10 @@ export class BotStore {
         const row = this.db.prepare('SELECT data FROM bindings WHERE key = ?').get(key);
         return row ? JSON.parse(String(row.data)) : undefined;
     }
+    bindingForSession(sessionId) {
+        const row = this.db.prepare('SELECT data FROM bindings WHERE session_id = ? UNION ALL SELECT data FROM binding_history WHERE session_id = ? LIMIT 1').get(sessionId, sessionId);
+        return row ? JSON.parse(String(row.data)) : undefined;
+    }
     saveBinding(binding) {
         this.transaction(() => {
             const previous = this.getBinding(binding.key);

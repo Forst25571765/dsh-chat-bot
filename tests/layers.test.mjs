@@ -106,7 +106,7 @@ test('共享核心及时接收状态命令，撤销授权后不发送模型结�
   await until(() => context.host.prompts.length === 1)
   await context.qq.publish({ text: '/status', messageId: 'status' })
   assert.match(context.qq.sent.at(-1).text, /运行中/)
-  context.policies[0].allowedUserIds = []
+  context.policies[0].enabled = false
   result.resolve({ text: 'should not be delivered' })
   await work
   assert.equal(context.qq.sent.some(item => item.text === 'should not be delivered'), false)
@@ -145,7 +145,7 @@ test('共享资料须逐聊天授权，个人和群记忆写入权限不能通�
   await context.weixin.publish({ text: '/remember shared:docs 修改', messageId: 'denied-write' })
   assert.match(context.weixin.sent.at(-1).text, /没有访问/)
   await context.qq.publish({ chatType: 'group', chatId: 'group', senderId: 'bob', text: '/remember 内容', messageId: 'group-write' })
-  assert.match(context.qq.sent.at(-1).text, /维护者/)
+  assert.match(context.qq.sent.at(-1).text, /管理员/)
   await context.weixin.publish({ chatId: 'bob', senderId: 'bob', text: 'check', messageId: 'not-granted' })
   assert.doesNotMatch(JSON.stringify(context.host.prompts.at(-1).content), /发布前运行 check/)
 })

@@ -104,6 +104,11 @@ export class BotStore implements BotRepository {
     return row ? JSON.parse(String(row.data)) as SessionBinding : undefined
   }
 
+  bindingForSession(sessionId: string): SessionBinding | undefined {
+    const row = this.db.prepare('SELECT data FROM bindings WHERE session_id = ? UNION ALL SELECT data FROM binding_history WHERE session_id = ? LIMIT 1').get(sessionId, sessionId)
+    return row ? JSON.parse(String(row.data)) as SessionBinding : undefined
+  }
+
   saveBinding(binding: SessionBinding): void {
     this.transaction(() => {
       const previous = this.getBinding(binding.key)
