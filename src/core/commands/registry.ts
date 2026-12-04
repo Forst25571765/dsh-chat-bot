@@ -1,16 +1,22 @@
 import { BotError } from '../errors.js'
 import type { ReplyContent } from '../contracts.js'
 
+export type CommandAccess = 'user' | 'admin'
+
 export interface CommandDefinition<Context = unknown> {
   readonly id: string
   readonly name: string
   readonly aliases?: readonly string[]
   readonly description: string
   readonly usage?: string
+  /** user 允许已通过渠道准入的普通用户；缺省仅管理员。 */
+  readonly access?: CommandAccess
   readonly permissions?: readonly string[]
   readonly execution: 'serial' | 'control' | 'idle'
   execute(context: Context): string | ReplyContent | Promise<string | ReplyContent>
 }
+
+export type CommandPolicy = Pick<CommandDefinition, 'id' | 'access' | 'permissions'>
 
 export type ParsedCommand<Context> =
   | { readonly kind: 'text'; readonly text: string }
@@ -34,11 +40,12 @@ export class CommandRegistry<Context = unknown> {
     if (this.sealed) throw new BotError('COMMANDS_SEALED', '运行期间不能修改命令注册，请在启动前完成注册。')
     const names = [definition.name, ...(definition.aliases ?? [])].map(name => name.toLowerCase())
     if (!definition.id || typeof definition.execute !== 'function' || !['serial', 'control', 'idle'].includes(definition.execution)
+      || (definition.access !== undefined && !['user', 'admin'].includes(definition.access))
       || this.definitions.has(definition.id) || new Set(names).size !== names.length
       || names.some(name => !/^[\p{L}_][\p{L}\p{N}_-]*$/u.test(name) || this.names.has(name))) {
       throw new BotError('COMMAND_CONFLICT', '命令名称、别名或标识已注册，或名称格式不合法。')
     }
-    const saved = Object.freeze({ ...definition, aliases: definition.aliases ? Object.freeze([...definition.aliases]) : undefined,
+    const saved = Object.freeze({ ...definition, access: definition.access ?? 'admin', aliases: definition.aliases ? Object.freeze([...definition.aliases]) : undefined,
       permissions: Object.freeze([...(definition.permissions ?? [])]) })
     this.definitions.set(saved.id, saved)
     for (const name of names) this.names.set(name, saved.id)
@@ -69,8 +76,8 @@ export class CommandRegistry<Context = unknown> {
     return command ? `${this.prefixes[0]}${command.name}${args ? ' ' + args : ''}` : '请到宿主界面处理'
   }
 
-  help(allowed: (permissions: readonly string[]) => boolean = () => true): string {
-    return this.list().filter(command => allowed(command.permissions ?? []))
+  help(allowed: (permissions: readonly string[], command: CommandDefinition<Context>) => boolean = () => true): string {
+    return this.list().filter(command => allowed(command.permissions ?? [], command))
       .map(command => `${this.render(command.id)}${command.usage ? ' ' + command.usage : ''} ${command.description}`).join('\n')
   }
 }

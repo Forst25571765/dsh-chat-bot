@@ -49,23 +49,25 @@ export class TaskService {
     return this.options.gateway.getTask(taskRef(this.owned(message, task, permission)), signal)
   }
 
-  private description(task: TaskRecord, snapshot: TaskSnapshot): string {
+  private description(message: ChatMessage, task: TaskRecord, snapshot: TaskSnapshot): string {
     const states = { queued: '排队中', running: '运行中', waiting: '等待回答', completed: '已完成', cancelled: '已停止', failed: '失败' }
     let text = `任务 ${taskLabel(task)}：${states[snapshot.state]}。`
-    if (snapshot.state === 'completed') text += `\n取回结果：${this.options.commandLink('task.result', taskLabel(task))}`
+    if (snapshot.state === 'completed' && this.options.commandAllowed?.(message, 'task.result') !== false) {
+      text += `\n取回结果：${this.options.commandLink('task.result', taskLabel(task))}`
+    }
     if (snapshot.state === 'waiting') text += '\n' + this.delivery.enqueue(task, snapshot).map(item => item.text).join('\n\n')
     return text
   }
 
   async status(message: ChatMessage, task: TaskRecord, signal: AbortSignal): Promise<string> {
-    return this.description(task, await this.snapshot(message, task, signal))
+    return this.description(message, task, await this.snapshot(message, task, signal))
   }
 
   async stop(message: ChatMessage, task: TaskRecord, signal: AbortSignal, address?: ReplyAddress): Promise<string> {
     task = this.owned(message, task, 'task.stop')
     const snapshot = await this.snapshot(message, task, signal, 'task.stop')
     task = this.owned(message, task, 'task.stop')
-    if (!['queued', 'running', 'waiting'].includes(snapshot.state)) return this.description(task, snapshot)
+    if (!['queued', 'running', 'waiting'].includes(snapshot.state)) return this.description(message, task, snapshot)
     if (address) this.options.store.saveTask({ ...this.options.store.getTask(task.requestId)!, replyAddress: address })
     await this.options.gateway.cancelTask(taskRef(task), signal)
     return `已请求停止任务 ${taskLabel(task)}。`
@@ -74,7 +76,7 @@ export class TaskService {
   async result(message: ChatMessage, task: TaskRecord, signal: AbortSignal): Promise<string | ReplyContent> {
     task = this.owned(message, task)
     const snapshot = await this.snapshot(message, task, signal)
-    if (['queued', 'running', 'waiting'].includes(snapshot.state)) return this.description(task, snapshot)
+    if (['queued', 'running', 'waiting'].includes(snapshot.state)) return this.description(message, task, snapshot)
     const item = this.delivery.enqueue(task, snapshot as TaskOutcome)[0]!
     if (item.state === 'ready') this.options.store.setOutboxState(item.id, 'blocked')
     const text = `任务 ${taskLabel(task)}：\n${item.text}`

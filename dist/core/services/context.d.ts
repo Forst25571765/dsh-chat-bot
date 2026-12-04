@@ -1,4 +1,5 @@
 import type { BotConfig } from '../config.js';
+import type { ChatMessage } from '../contracts.js';
 import type { AuthorizationService } from '../authorization.js';
 import type { SessionRouter } from '../session-router.js';
 import type { BackendGateway } from '../ports/backend.js';
@@ -15,5 +16,6 @@ export interface ServiceDependencies {
     readonly log: Log;
     readonly replies: ReplyPolicyProvider;
     readonly fileStore?: FileStore;
+    commandAllowed?(message: ChatMessage, id: string): boolean;
     commandLink(id: string, args?: string): string;
 }

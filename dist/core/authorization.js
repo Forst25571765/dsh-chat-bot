@@ -2,10 +2,13 @@ import { BotError } from './errors.js';
 export const basicPermissions = Object.freeze(['help.read', 'chat.submit', 'session.reset', 'task.read', 'task.stop',
     'interaction.answer', 'memory.read', 'memory.write', 'memory.delete']);
 const ordinaryPermissions = new Set(['chat.submit', 'session.reset', 'task.read', 'memory.read', 'file.read', 'file.write']);
+const messageScope = (message) => JSON.stringify([message.platform, message.botId, message.chatType,
+    message.chatId, message.threadId ?? '', message.senderId, message.messageId]);
 /** 来源账号与业务操作分开校验；管理员身份只来自渠道配置。 */
 export class AuthorizationService {
     botId;
     policies;
+    commandScope;
     constructor(botId, policies) {
         this.botId = botId;
         this.policies = policies;
@@ -20,8 +23,28 @@ export class AuthorizationService {
     requireAdministrator(message) {
         const actor = this.authorize(message);
         if (!actor.administrator)
-            throw new BotError('ADMIN_REQUIRED', '系统命令仅限 Bot 管理员；普通用户可对话或使用新会话命令。');
+            throw new BotError('ADMIN_REQUIRED', '该命令仅限 Bot 管理员，请使用已向普通用户开放的命令。');
         return actor;
+    }
+    /** 命令声明的能力只授予本次调用，不改变用户角色或模型工具权限。 */
+    forCommand(message, command, source) {
+        this.authorize(message, source);
+        const scoped = new AuthorizationService(this.botId, this.policies);
+        scoped.commandScope = { key: messageScope(message), command: { id: command.id,
+                access: command.access ?? 'admin', permissions: Object.freeze([...(command.permissions ?? [])]) } };
+        scoped.authorize(message, source);
+        for (const permission of command.permissions ?? [])
+            scoped.require(message, permission, source);
+        return scoped;
+    }
+    commandAllowed(message, command) {
+        try {
+            this.forCommand(message, command);
+            return true;
+        }
+        catch {
+            return false;
+        }
     }
     identities() { return this.policies().map(policy => ({ platform: policy.platform, accountId: policy.accountId })); }
     policy(message) {
@@ -37,14 +60,21 @@ export class AuthorizationService {
             || (message.chatType === 'group' && !policy.allowedGroupIds.includes(message.chatId))) {
             throw new BotError('ACCESS_DENIED', '当前账号或群聊尚未获准使用此机器人。');
         }
+        if (this.commandScope) {
+            if (this.commandScope.key !== messageScope(message))
+                throw new BotError('COMMAND_SCOPE', '命令授权仅适用于原用户在原聊天中的本次请求。');
+            if (!administrator && this.commandScope.command.access !== 'user')
+                throw new BotError('ADMIN_REQUIRED', '该命令仅限 Bot 管理员。');
+        }
         return { principal: { botId: this.botId, platform: message.platform, accountId: message.botId, senderId: message.senderId },
             message, administrator };
     }
     require(message, permission, source) {
         const actor = this.authorize(message, source);
+        const declared = this.commandScope?.command.permissions ?? [];
         const granted = this.policy(message).permissions ?? (actor.administrator
-            ? [...basicPermissions, 'file.read', 'file.write', 'file.send', 'file.delete'] : [...ordinaryPermissions]);
-        if (!actor.administrator && !ordinaryPermissions.has(permission))
+            ? [...basicPermissions, 'file.read', 'file.write', 'file.send', 'file.delete', ...declared] : [...ordinaryPermissions, ...declared]);
+        if (!actor.administrator && !ordinaryPermissions.has(permission) && !declared.includes(permission))
             throw new BotError('ADMIN_REQUIRED', '该操作仅限 Bot 管理员。');
         if (!granted.includes(permission))
             throw new BotError('PERMISSION_DENIED', '当前账号没有执行该操作的权限。');

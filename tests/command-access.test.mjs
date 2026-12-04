@@ -1,0 +1,170 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { AuthorizationService } from '../dist/core/authorization.js'
+import { createCommandRegistry } from '../dist/commands/index.js'
+import { readCoreBotConfig } from '../dist/runtime/config.js'
+import { requestIdFor } from '../dist/core/session-router.js'
+import { setupBot, until } from './support/bot-runtime.mjs'
+import { setup, message, address, deferred } from './support/controlled-host.mjs'
+
+const user = (overrides = {}) => ({ senderId: 'bob', chatId: 'bob', ...overrides })
+const policies = () => [['qq', 'qq-app'], ['weixin', 'wx-app']].map(([platform, accountId]) => ({ platform, accountId,
+  ownerUserId: 'alice', publicChat: true, allowedUserIds: [], allowedGroupIds: ['group'], adminUserIds: [] }))
+const signal = new AbortController().signal
+
+test('命令访问配置校验角色与稳定 ID，默认仅 new 开放，停用优先于开放', () => {
+  const config = readCoreBotConfig({ CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_COMMANDS: '{"access":{"help":"user"}}' })
+  assert.equal(config.commands.access.help, 'user')
+  for (const access of [null, [], 'user', { help: 'public' }, { '': 'user' }]) {
+    assert.throws(() => readCoreBotConfig({ CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_COMMANDS: JSON.stringify({ access }) }), /access/)
+  }
+  const registry = createCommandRegistry()
+  for (const command of registry.list()) assert.equal(command.access, command.id === 'session.new' ? 'user' : 'admin')
+  assert.throws(() => createCommandRegistry({ access: { typo: 'user' } }), /已注册/)
+  assert.throws(() => registry.register({ id: 'bad', name: 'bad', description: 'bad', access: 'public', execution: 'control', execute() {} }))
+  assert.equal(createCommandRegistry({ access: { help: 'user' }, disabled: ['help'] }).get('help'), undefined)
+})
+
+test('公开帮助与查询使用同一策略，重命名和别名不改变权限，QQ 与微信均生效', async t => {
+  const context = await setupBot(t, { policies: policies(), config: { commands: {
+    access: { help: 'user', 'task.status': 'user' }, names: { help: 'usage', 'task.status': 'state' }, aliases: { help: ['h'], 'task.status': ['s'] },
+  } } })
+  await context.qq.publish(user({ text: '\\h', messageId: 'help' }))
+  assert.match(context.qq.sent.at(-1).text, /\/usage/)
+  assert.match(context.qq.sent.at(-1).text, /\/new/)
+  assert.match(context.qq.sent.at(-1).text, /\/state/)
+  assert.doesNotMatch(context.qq.sent.at(-1).text, /\/(stop|result|remember|memory|input)\b/)
+  await context.weixin.publish(user({ text: '/usage', messageId: 'wx-help' }))
+  assert.match(context.weixin.sent.at(-1).text, /\/state/)
+  await context.qq.publish(user({ text: '普通聊天', messageId: 'chat' }))
+  const session = context.host.sessions.get(context.host.prompts.at(-1).sessionId)
+  assert.deepEqual(session.allowedTools, ['web_search', 'web_fetch'])
+  await context.qq.publish(user({ text: '/s', messageId: 'status' }))
+  assert.match(context.qq.sent.at(-1).text, /已完成/)
+  assert.doesNotMatch(context.qq.sent.at(-1).text, /\/result/)
+  await context.qq.publish(user({ text: '/stop', messageId: 'closed-stop' }))
+  assert.match(context.qq.sent.at(-1).text, /管理员/)
+  assert.equal(context.host.prompts.length, 1)
+  assert.equal(context.bot.auth.allowed({ ...user(), platform: 'qq', botId: 'qq-app', chatType: 'direct', messageId: 'outside' }, ['help.read']), false)
+})
+
+test('new 也可通过统一策略收紧，不再保留绕过配置的特殊入口', async t => {
+  const context = await setupBot(t, { policies: policies(), config: { commands: { access: { help: 'user', 'session.new': 'admin' } } } })
+  await context.qq.publish(user({ text: '\\new', messageId: 'closed-new' }))
+  assert.match(context.qq.sent.at(-1).text, /管理员/)
+  await context.qq.publish(user({ text: '/help', messageId: 'help' }))
+  assert.doesNotMatch(context.qq.sent.at(-1).text, /\/new\b/)
+  await context.qq.publish({ text: '/new', messageId: 'owner-new' })
+  assert.match(context.qq.sent.at(-1).text, /已切换/)
+})
+
+test('开放停止命令只允许停止本人任务，不提升角色或泄漏业务能力', async t => {
+  const context = await setupBot(t, { policies: policies(), config: { commands: { access: { 'task.stop': 'user' } } } })
+  await context.qq.publish({ messageId: 'owner-task' })
+  const ownerId = context.host.prompts.at(-1).requestId
+  const finish = deferred(); t.after(() => finish.resolve())
+  context.host.onTurn = async () => { await finish.promise; return { text: '完成' } }
+  const running = context.qq.publish(user({ messageId: 'running' }))
+  await until(() => context.host.prompts.length === 2)
+  await context.qq.publish(user({ text: '/stop ' + ownerId, messageId: 'foreign-stop' }))
+  assert.match(context.qq.sent.at(-1).text, /没有找到/)
+  assert.equal(context.host.cancellations.length, 0)
+  await context.qq.publish(user({ text: '\\stop', messageId: 'own-stop' }))
+  await running
+  assert.ok(context.qq.sent.some(item => /已请求停止/.test(item.text)))
+  assert.equal(context.host.cancellations.length, 1)
+  const source = { platform: 'qq', botId: 'qq-app', chatType: 'direct', messageId: 'outside', ...user() }
+  assert.equal(context.bot.auth.modeFor(source), 'restricted')
+  assert.throws(() => context.bot.application.services.tasks.lookupForStop(source), /管理员/)
+})
+
+test('公开记忆写入后可写本人私聊，群空间仍由管理员维护', async t => {
+  const context = await setupBot(t, { policies: policies(), config: { commands: { access: { 'memory.remember': 'user', 'memory.list': 'user' } } } })
+  await context.qq.publish(user({ text: '/remember 我的偏好', messageId: 'remember' }))
+  assert.match(context.qq.sent.at(-1).text, /已保存/)
+  await context.qq.publish(user({ text: '/memory', messageId: 'list' }))
+  assert.match(context.qq.sent.at(-1).text, /我的偏好/)
+  await context.qq.publish(user({ chatType: 'group', chatId: 'group', text: '/remember 群设置', messageId: 'group-write' }))
+  assert.match(context.qq.sent.at(-1).text, /群记忆仅允许/)
+  await context.qq.publish(user({ text: '/forget memory-id', messageId: 'closed-forget' }))
+  assert.match(context.qq.sent.at(-1).text, /管理员/)
+})
+
+test('扩展命令可声明 user，配置可收紧；未声明的业务能力仍被拒绝', async t => {
+  let calls = 0
+  const context = await setupBot(t, { policies: policies(), config: { commands: { access: { 'test.locked': 'admin' } } }, commands: [
+    { id: 'test.public', name: 'ping', access: 'user', permissions: ['help.read'], description: '公开扩展', execution: 'control', execute() { calls++; return 'PONG' } },
+    { id: 'test.locked', name: 'locked', access: 'user', description: '配置收紧', execution: 'control', execute() { calls++; return 'locked' } },
+    { id: 'test.undeclared', name: 'undeclared', access: 'user', description: '未声明写入', execution: 'control', execute(context) {
+      context.services.memory.remember(context.message, context.requestId, '不应写入')
+      return 'unexpected'
+    } },
+  ] })
+  await context.qq.publish(user({ text: '/ping', messageId: 'ping' }))
+  assert.equal(context.qq.sent.at(-1).text, 'PONG')
+  await context.qq.publish(user({ text: '/locked', messageId: 'locked' }))
+  assert.match(context.qq.sent.at(-1).text, /管理员/)
+  await context.qq.publish(user({ text: '/undeclared', messageId: 'undeclared' }))
+  assert.match(context.qq.sent.at(-1).text, /管理员/)
+  assert.equal(calls, 1)
+})
+
+test('渠道 permissions 继续作为上限，公开命令不会绕过它', async t => {
+  const configured = policies(); configured[0].permissions = ['chat.submit', 'session.reset', 'task.read']
+  const context = await setupBot(t, { policies: configured, config: { commands: { access: { help: 'user' } } } })
+  await context.qq.publish(user({ text: '/help', messageId: 'denied-help' }))
+  assert.match(context.qq.sent.at(-1).text, /没有执行该操作的权限/)
+  assert.equal(context.store.getCommand(requestIdFor({ platform: 'qq', botId: 'qq-app', chatType: 'direct', ...user(), messageId: 'denied-help' })), undefined)
+})
+
+test('授权视图绑定原消息，重查当前身份且不污染普通会话的权限', () => {
+  const configured = policies()
+  const auth = new AuthorizationService('bot', () => configured)
+  const source = { platform: 'qq', botId: 'qq-app', chatType: 'direct', ...user(), messageId: 'command', text: '' }
+  const scoped = auth.forCommand(source, { id: 'memory.remember', access: 'user', permissions: ['memory.write'] })
+  assert.doesNotThrow(() => scoped.require(source, 'memory.write'))
+  assert.throws(() => auth.require(source, 'memory.write'), /管理员/)
+  assert.throws(() => scoped.require({ ...source, messageId: 'other' }, 'memory.write'), /本次请求/)
+  assert.throws(() => scoped.require(source, 'file.delete'), /管理员/)
+  assert.equal(scoped.modeFor(source), 'restricted')
+  const owner = { ...source, ...user({ senderId: 'alice', chatId: 'alice' }) }
+  const operator = auth.forCommand(owner, { id: 'admin-only', permissions: ['memory.write'] })
+  configured[0].ownerUserId = 'new-owner'
+  assert.throws(() => operator.require(owner, 'memory.write'), /管理员/)
+})
+
+test('重启后恢复公开命令回执会重新检查当前策略，收紧或停用后不发送', async t => {
+  for (const next of [{ access: { help: 'user' } }, { access: { help: 'admin' } }, { disabled: ['help'] }]) {
+    const context = setup(t, { commands: { access: { help: 'user' } } })
+    const input = message(user({ text: '/help', messageId: 'pending-help' }))
+    const packet = await context.bot.handler(input, signal, { replyAddress: address(input) })
+    assert.match(packet.text, /\/new/)
+    context.config.commands = next; context.restart()
+    const sent = []
+    await context.bot.recoverOnce({ async listen() {}, restore: () => async text => sent.push(text) }, signal)
+    const state = context.store.getOutbox(requestIdFor(input)).state
+    const allowed = next.access?.help === 'user'
+    assert.equal(sent.length, allowed ? 1 : 0)
+    assert.equal(state, allowed ? 'sent' : 'blocked')
+  }
+})
+
+test('公开文件命令仅在本次发送中获得声明的 file.send 能力', async t => {
+  const input = { platform: 'qq', botId: 'qq-app', chatType: 'direct', ...user(), text: '/export', messageId: 'export' }
+  const body = Buffer.from('owned-report')
+  const stored = { id: 'report', name: 'report.txt', mediaType: 'text/plain', sizeBytes: body.length, createdAt: Date.now(),
+    scope: { botId: 'test-bot', workspaceId: 'w1', platform: 'qq', accountId: 'qq-app', chatType: 'direct', chatId: 'bob', threadId: '', ownerId: 'bob' },
+    origin: { kind: 'generated', requestId: requestIdFor(input) } }
+  const fileStore = { async get(id) { return id === stored.id ? stored : undefined }, async put() { throw new Error('unused') },
+    async open() { return (async function* () { yield body })() }, async delete() {} }
+  const context = await setupBot(t, { policies: policies(), fileStore, commands: [{ id: 'test.export', name: 'export', access: 'user',
+    permissions: ['file.send'], description: '本人报告', execution: 'control', execute: () => ({ text: '报告', files: [{ id: stored.id }] }) }] })
+  const sent = []
+  context.qq.sendFiles = async (_address, files, stop) => {
+    for (const file of files) for await (const chunk of await file.open(stop)) sent.push(Buffer.from(chunk).toString())
+  }
+  await context.qq.publish(input)
+  assert.deepEqual(sent, ['owned-report'])
+  assert.equal(context.bot.auth.allowed(input, ['file.send']), false)
+  assert.equal(context.store.getOutbox(requestIdFor(input)).state, 'sent')
+})

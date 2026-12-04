@@ -22,6 +22,7 @@ export class InteractionService {
         if (address)
             this.options.store.saveTask({ ...task, replyAddress: address });
         await this.options.gateway.respondToInteraction(taskRef(task), { ...answer, interactionId: interaction.id, requestId }, signal);
-        return `回答已提交，可用 ${this.options.commandLink('task.status')} 查询后续状态。`;
+        return this.options.commandAllowed?.(message, 'task.status') === false ? '回答已提交。'
+            : `回答已提交，可用 ${this.options.commandLink('task.status')} 查询后续状态。`;
     }
 }

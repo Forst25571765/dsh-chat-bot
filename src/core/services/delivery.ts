@@ -3,12 +3,30 @@ import type { TaskOutcome } from '../ports/backend.js'
 import type { OutboxRecord, TaskRecord } from '../ports/repositories.js'
 import type { ServiceDependencies } from './context.js'
 import { taskLabel } from './task-ref.js'
-import type { FileService } from './files.js'
+import { FileService } from './files.js'
 import { BotError } from '../errors.js'
 import { errorLabel } from '../ports/logging.js'
+import type { CommandRegistry } from '../commands/registry.js'
+import type { AuthorizationService } from '../authorization.js'
 
 export class DeliveryService {
-  constructor(private readonly options: ServiceDependencies, private readonly files: FileService) {}
+  constructor(private readonly options: ServiceDependencies, private readonly files: FileService,
+    private readonly commands: Pick<CommandRegistry, 'get'>) {}
+
+  private authorizationFor(item: OutboxRecord): AuthorizationService {
+    const { auth, store } = this.options
+    if (item.kind !== 'command') return auth
+    const id = store.getCommand(item.id)?.commandId
+    const command = id ? this.commands.get(id) : undefined
+    if (command) return auth.forCommand(item.message, command)
+    if (id && !id.startsWith('unknown:')) throw new BotError('COMMAND_UNKNOWN', '该命令已停用，不能继续投递旧回执。')
+    auth.requireAdministrator(item.message)
+    return auth
+  }
+
+  private filesFor(item: OutboxRecord, auth = this.authorizationFor(item)): FileService {
+    return item.kind === 'command' ? new FileService(this.options.config, auth, this.options.fileStore) : this.files
+  }
 
   format(text: string, sessionId: string, message: ChatMessage): string {
     return this.options.replies.policy(message).format(text, sessionId)
@@ -50,7 +68,10 @@ export class DeliveryService {
 
   async canSend(item: OutboxRecord, recovering: boolean, signal: AbortSignal = new AbortController().signal): Promise<boolean> {
     const { store, router, replies } = this.options
-    if (!this.options.auth.allowed(item.message, item.permissions ?? (item.kind === 'command' ? ['help.read'] : ['task.read'])) || item.routeKey !== router.keyFor(item.message)) {
+    let auth: AuthorizationService
+    try { auth = this.authorizationFor(item) }
+    catch { store.setOutboxState(item.id, 'blocked'); return false }
+    if (!auth.allowed(item.message, item.permissions ?? (item.kind === 'command' ? ['help.read'] : ['task.read'])) || item.routeKey !== router.keyFor(item.message)) {
       store.setOutboxState(item.id, 'blocked'); return false
     }
     if (item.interactionId) {
@@ -61,14 +82,14 @@ export class DeliveryService {
     }
     if (item.files?.length) {
       if (!item.address || !replies.canSendFiles?.(item.message)) { store.setOutboxState(item.id, 'blocked'); return false }
-      try { await this.files.outputs(item.message, item.files, item.taskId ?? item.id, signal) }
+      try { await this.filesFor(item, auth).outputs(item.message, item.files, item.taskId ?? item.id, signal) }
       catch (error) {
         if (signal.aborted) return false
         if (error instanceof BotError) store.setOutboxState(item.id, error.code === 'FILE_EXPIRED' ? 'expired' : 'blocked')
         else this.options.log.warn('文件信息暂不可用：' + errorLabel(error))
         return false
       }
-      if (!this.options.auth.allowed(item.message, item.permissions ?? ['task.read'])) { store.setOutboxState(item.id, 'blocked'); return false }
+      if (!auth.allowed(item.message, item.permissions ?? ['task.read'])) { store.setOutboxState(item.id, 'blocked'); return false }
     }
     const address = item.address
     if (!address) {
@@ -99,7 +120,7 @@ export class DeliveryService {
       text: item.text,
       files: item.files,
       replyAddress: item.address,
-      fileTransfers: signal => this.files.outputs(item.message, item.files ?? [], item.taskId ?? item.id, signal),
+      fileTransfers: signal => this.filesFor(item).outputs(item.message, item.files ?? [], item.taskId ?? item.id, signal),
       sending: async signal => await this.canSend(item, false, signal) && store.claimOutbox(item.id),
       sent: () => store.setOutboxState(item.id, 'sent'),
       uncertain: () => { if (store.getOutbox(item.id)?.state === 'sending') store.setOutboxState(item.id, 'unknown') },

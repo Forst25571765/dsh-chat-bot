@@ -1,6 +1,7 @@
 import type { ChannelAccessPolicy } from './contracts.js';
 import type { SessionPolicy } from './session-router.js';
 import type { FilePolicy } from './ports/files.js';
+import type { CommandAccess } from './commands/registry.js';
 export interface MemoryGrant {
     readonly spaceId: string;
     readonly platform: string;
@@ -24,6 +25,7 @@ export interface BotConfig extends SessionPolicy {
         readonly disabled?: readonly string[];
         readonly names?: Readonly<Record<string, string>>;
         readonly aliases?: Readonly<Record<string, readonly string[]>>;
+        readonly access?: Readonly<Record<string, CommandAccess>>;
     };
     readonly files?: FilePolicy;
     readonly memory?: {

@@ -53,7 +53,7 @@ flowchart LR
 | [core/contracts.ts](./src/core/contracts.ts)、[core/config.ts](./src/core/config.ts) | 消息、渠道账号、主体、回复引用和核心配置。 |
 | [core/bot.ts](./src/core/bot.ts) | BotRuntime，共享去重与队列；兼容 runBot 单渠道入口。 |
 | [core/application.ts](./src/core/application.ts) | BotApplication、稳定事件分类、命令执行协调。 |
-| [core/authorization.ts](./src/core/authorization.ts) | AuthorizationService、基础操作权限和资源归属校验。 |
+| [core/authorization.ts](./src/core/authorization.ts) | AuthorizationService、命令访问策略、请求授权视图和资源归属校验。 |
 | [host/access.ts](./src/host/access.ts) | DSH 工具过滤与执行守卫，核对当前身份及原任务回合。 |
 | [core/channels.ts](./src/core/channels.ts) | ChannelRegistry、账号就绪状态、策略与恢复分派。 |
 | [core/commands/registry.ts](./src/core/commands/registry.ts)、[types.ts](./src/core/commands/types.ts) | 命令定义、前缀/别名解析、帮助和上下文。 |
@@ -112,16 +112,16 @@ AuthorizationService 按当前配置检查渠道账号、用户、群和操作�
 
 - 默认公开普通私聊；关闭 publicChat 后，普通用户须满足用户白名单。群白名单独立决定可用群。
 - 未注册、停用、错误来源的账号被拒绝，相同用户 ID 文本不跨平台继承授权。
-- 普通用户仅可对话和新建本人会话；其余注册命令及别名限 Bot 管理员，名单通过部署配置维护。
+- 默认普通用户仅可对话和新建本人会话；注册声明或部署配置可逐条开放其他命令，别名共用同一策略。管理员名单通过部署配置维护。
 - 查询、停止、取回结果和交互回答继续核对原工作区、聊天、提交者及目标任务。
 - 入口、具体业务操作和发送恢复均检查授权；撤权后不自动回传已有结果。
 - 管理员身份不自动授予他人任务控制或所有记忆空间访问权。
 
 ownerUserId 指定 Bot 主人，始终具有管理员身份；adminUserIds 配置本账号的额外管理员，默认留空。名单直接在部署配置中增删，重启后生效，不提供聊天管理命令或数据库覆盖名单。QQ 与微信可分别通过 QQ_OWNER_USER_ID/QQ_ADMIN_USER_IDS、WEIXIN_OWNER_USER_ID/WEIXIN_ADMIN_USER_IDS 配置；CHAT_BOT_CHANNELS 中的渠道配置优先。平台群主/管理员不自动映射为 Bot 管理员。
 
-角色自动映射业务能力：普通用户拥有对话、新会话及读取本人结果/可见资料的内部能力，管理员拥有系统命令和操作能力；可选 permissions 是部署上限，不能提升普通用户。task.read 等内部权限用于正常结果投递，不代表开放 status/result 命令。
+角色自动映射基础业务能力：普通用户拥有对话、新会话及读取本人结果/可见资料的内部能力，管理员拥有系统命令和操作能力。命令 access 独立决定使用对象；公开命令所声明的 permissions 仅进入绑定原用户、聊天、消息的授权服务视图，不进入普通会话的全局权限。可选渠道 permissions 继续作为上限。task.read 等基础权限用于正常结果投递，不代表默认开放 status/result。
 
-普通用户可通过 FileService 接收/读取自己的授权附件，发送和删除文件属于管理员能力；具体文件收发仍依赖扩展实现。FileService 按逻辑 Bot、工作区、平台账号、聊天/话题和所有者校验托管文件，输出还绑定原请求。
+普通用户可通过 FileService 接收/读取自己的授权附件，默认无发送和删除权限；公开命令可在本次请求中使用其声明的托管文件权限，具体收发仍依赖扩展实现。FileService 按逻辑 Bot、工作区、平台账号、聊天/话题和所有者校验托管文件，输出还绑定原请求。
 
 HostAccess 在宿主全局及 Agent 作用域安装最终执行守卫，并过滤普通会话继承的工具。普通模式只允许 web_search/web_fetch；附件通过已授权文件桥进入上下文，不开放本机任意文件读取、终端及写入工具。每次调用核对原任务、回合和当前身份，角色撤销或不明上下文一律拒绝；宿主按需恢复 Agent 时也有全局检查覆盖。管理员审批由 HostInteractions 自动同意，工具继续接受 DSH 沙箱与明确拒绝规则。
 
@@ -129,7 +129,7 @@ HostInteractions 只自动批准本 Bot 当前操作会话中仍获授权的管�
 
 ## 6. 命令注册机制
 
-命令定义包含稳定 ID、名称、别名、说明、用法、操作权限、调度方式和处理函数。解析、帮助与调度共用注册信息，重复名称或别名会报错。注册在启动前完成，运行时注册表冻结。
+命令定义包含稳定 ID、名称、别名、说明、用法、access、业务 permissions、调度方式和处理函数。access 为 user 或 admin，省略时默认 admin；内置 session.new 明确声明 user。解析、帮助与调度共用注册信息，重复名称或别名会报错。注册在启动前完成，运行时注册表冻结。
 
 | 内部命令 ID | 默认入口 | 业务归属 |
 | --- | --- | --- |
@@ -141,7 +141,9 @@ HostInteractions 只自动批准本 Bot 当前操作会话中仍获授权的管�
 
 普通排队命令经过会话队列；控制命令绕过普通模型等待但保留控制路径串行；要求空闲的命令在服务检查后修改绑定。未知命令返回明确提示，重复前缀转为普通文本。默认同时支持 `/` 与反斜杠，前缀也可配置。
 
-新增命令通过 createBot/startDshBot 的 commands 选项，或 DSH 的 botCommands 服务提供，不修改核心分发分支。配置可调整名称、别名和启用状态。命令上下文暴露受授权保护的服务操作，不交付 SQL、平台客户端或宿主 Agent。
+新增命令通过 createBot/startDshBot 的 commands 选项，或 DSH 的 botCommands 服务提供，不修改核心分发分支。CHAT_BOT_COMMANDS.access 按稳定 ID 覆盖注册默认值，修改后重启；disabled 优先，未知命令 ID 或非法 access 拒绝启动。执行、帮助、后续命令提示及回执恢复使用当前策略，撤回开放或停用后不投递旧命令回执。
+
+AuthorizationService.forCommand 创建只适用于当前用户、聊天和消息的授权视图，业务服务通过该视图检查命令声明的能力；任务、文件、记忆空间的归属约束继续生效。命令上下文不交付 SQL、平台客户端或宿主 Agent。公开某个命令不会改变 restricted 会话、HostAccess 工具白名单或管理员自动审批条件；扩展处理函数仍属于受信任的服务器代码。
 
 ## 7. 会话、历史和长期记忆
 

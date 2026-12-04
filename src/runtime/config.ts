@@ -48,8 +48,10 @@ export function readCoreBotConfig(env: NodeJS.ProcessEnv): BotConfig {
     || (commands.names !== undefined && (!commands.names || typeof commands.names !== 'object' || Array.isArray(commands.names)
       || Object.values(commands.names).some(name => typeof name !== 'string')))
     || (commands.aliases !== undefined && (!commands.aliases || typeof commands.aliases !== 'object' || Array.isArray(commands.aliases)
-      || Object.values(commands.aliases).some(names => !Array.isArray(names) || names.some(name => typeof name !== 'string'))))) {
-    throw new BotError('CONFIG', '命令配置必须包含合法的 disabled、names 或 aliases。')
+      || Object.values(commands.aliases).some(names => !Array.isArray(names) || names.some(name => typeof name !== 'string'))))
+    || (commands.access !== undefined && (!commands.access || typeof commands.access !== 'object' || Array.isArray(commands.access)
+      || Object.entries(commands.access).some(([id, access]) => !id || !['user', 'admin'].includes(access))))) {
+    throw new BotError('CONFIG', '命令配置必须包含合法的 disabled、names、aliases 或 access（user/admin）。')
   }
   const grants = json<readonly MemoryGrant[]>(env.CHAT_BOT_MEMORY_GRANTS, [])
   const files = json<NonNullable<BotConfig['files']>>(env.CHAT_BOT_FILES, {})

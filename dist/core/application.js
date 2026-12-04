@@ -25,12 +25,11 @@ export class BotApplication {
         this.options = options;
         options.store.bindBotIdentity(options.auth.botId, options.auth.identities());
         options.router.setModeResolver(message => options.auth.modeFor(message));
-        const dependencies = { ...options, commandLink: (id, args) => options.commands.render(id, args) };
+        const dependencies = { ...options, commandLink: (id, args) => options.commands.render(id, args),
+            commandAllowed: (message, id) => this.commandAllowed(message, id) };
         const files = new FileService(options.config, options.auth, options.fileStore);
-        this.delivery = new DeliveryService(dependencies, files);
-        const memory = new MemoryService(dependencies);
-        this.services = { memory, files, sessions: new SessionService(dependencies), tasks: new TaskService(dependencies, this.delivery, memory, files),
-            interactions: new InteractionService(dependencies) };
+        this.delivery = new DeliveryService(dependencies, files, options.commands);
+        this.services = this.createServices(options.auth, files);
         this.recovery = new RecoveryService(dependencies, this.delivery);
         this.handler = (message, signal, context) => this.handle(message, signal, context);
         for (const command of options.store.interruptedCommands()) {
@@ -38,6 +37,17 @@ export class BotApplication {
                 address: command.replyAddress, kind: 'command', state: 'ready', text: '上次控制请求在处理中断，请查询任务状态后重新发送命令。' });
             options.store.saveCommand({ ...command, phase: 'done' });
         }
+    }
+    commandAllowed(message, id) {
+        const command = this.options.commands.get(id);
+        return Boolean(command && this.options.auth.commandAllowed(message, command));
+    }
+    createServices(auth, files = new FileService(this.options.config, auth, this.options.fileStore)) {
+        const dependencies = { ...this.options, auth, commandLink: (id, args) => this.options.commands.render(id, args),
+            commandAllowed: (message, id) => this.commandAllowed(message, id) };
+        const memory = new MemoryService(dependencies);
+        return { memory, files, sessions: new SessionService(dependencies), tasks: new TaskService(dependencies, this.delivery, memory, files),
+            interactions: new InteractionService(dependencies) };
     }
     isControlMessage(message) {
         const event = this.options.store.getEvent(requestIdFor(message));
@@ -91,13 +101,14 @@ export class BotApplication {
         const existing = store.getCommand(id);
         if (existing && (!sameMessage(existing.message, message) || existing.routeKey !== key))
             throw new BotError('COMMAND_CONFLICT', '命令标识与原请求不一致。');
+        const command = commands.get(event.commandId ?? '');
+        if (!command)
+            auth.requireAdministrator(message);
+        const commandAuth = command ? auth.forCommand(message, command, context?.source) : auth;
         if (existing?.phase === 'done') {
             const item = store.getOutbox(id);
             return item && this.delivery.packet(item);
         }
-        const command = commands.get(event.commandId ?? '');
-        if (command?.id !== 'session.new')
-            auth.requireAdministrator(message);
         let record = existing ?? { id, routeKey: key, message, replyAddress: context?.replyAddress,
             phase: 'pending', commandId: event.commandId, args: event.args };
         store.saveCommand(record);
@@ -106,17 +117,15 @@ export class BotApplication {
         try {
             if (!command)
                 throw new BotError('COMMAND_UNKNOWN', '该命令未注册或已停用，请查看可用命令。');
-            for (const permission of command.permissions ?? [])
-                auth.require(message, permission, context?.source);
             result = await command.execute({
-                message, signal, context, requestId: id, args: record.args ?? '', pinnedTaskId: record.taskId, services: this.services,
+                message, signal, context, requestId: id, args: record.args ?? '', pinnedTaskId: record.taskId, services: this.createServices(commandAuth),
                 pinTask(taskId) {
                     if (record.taskId && record.taskId !== taskId)
                         throw new BotError('COMMAND_CONFLICT', '控制请求原先定位到其他任务。');
                     record = { ...record, taskId };
                     store.saveCommand(record);
                 },
-                help: () => commands.help(required => auth.allowed(message, required)),
+                help: () => commands.help((_required, candidate) => auth.commandAllowed(message, candidate)),
             });
             permissions = command.permissions ?? [];
         }

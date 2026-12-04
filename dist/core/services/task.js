@@ -48,24 +48,25 @@ export class TaskService {
     async snapshot(message, task, signal, permission = 'task.read') {
         return this.options.gateway.getTask(taskRef(this.owned(message, task, permission)), signal);
     }
-    description(task, snapshot) {
+    description(message, task, snapshot) {
         const states = { queued: '排队中', running: '运行中', waiting: '等待回答', completed: '已完成', cancelled: '已停止', failed: '失败' };
         let text = `任务 ${taskLabel(task)}：${states[snapshot.state]}。`;
-        if (snapshot.state === 'completed')
+        if (snapshot.state === 'completed' && this.options.commandAllowed?.(message, 'task.result') !== false) {
             text += `\n取回结果：${this.options.commandLink('task.result', taskLabel(task))}`;
+        }
         if (snapshot.state === 'waiting')
             text += '\n' + this.delivery.enqueue(task, snapshot).map(item => item.text).join('\n\n');
         return text;
     }
     async status(message, task, signal) {
-        return this.description(task, await this.snapshot(message, task, signal));
+        return this.description(message, task, await this.snapshot(message, task, signal));
     }
     async stop(message, task, signal, address) {
         task = this.owned(message, task, 'task.stop');
         const snapshot = await this.snapshot(message, task, signal, 'task.stop');
         task = this.owned(message, task, 'task.stop');
         if (!['queued', 'running', 'waiting'].includes(snapshot.state))
-            return this.description(task, snapshot);
+            return this.description(message, task, snapshot);
         if (address)
             this.options.store.saveTask({ ...this.options.store.getTask(task.requestId), replyAddress: address });
         await this.options.gateway.cancelTask(taskRef(task), signal);
@@ -75,7 +76,7 @@ export class TaskService {
         task = this.owned(message, task);
         const snapshot = await this.snapshot(message, task, signal);
         if (['queued', 'running', 'waiting'].includes(snapshot.state))
-            return this.description(task, snapshot);
+            return this.description(message, task, snapshot);
         const item = this.delivery.enqueue(task, snapshot)[0];
         if (item.state === 'ready')
             this.options.store.setOutboxState(item.id, 'blocked');

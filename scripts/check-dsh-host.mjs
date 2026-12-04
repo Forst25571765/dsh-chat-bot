@@ -20,6 +20,7 @@ process.env.DSH_HOME = join(dir, 'home')
 process.env.DSH_TELEMETRY_DISABLED = '1'
 process.env.QQ_BOT_APP_ID = ''
 process.env.QQ_BOT_APP_SECRET = ''
+process.env.CHAT_BOT_COMMANDS = ''
 
 // 不把临时 Web 实例的访问 token 写入检查日志。
 const write = process.stdout.write.bind(process.stdout)
@@ -48,7 +49,8 @@ const contains = (request, text) => request.messages.some(message =>
 const inputOf = request => {
   const users = request.messages.filter(value => value.role === 'user')
   const message = users.filter(value => typeof value.source?.rpcId === 'string').at(-1) ?? users.at(-1)
-  return message?.content.filter(part => part.type === 'text').map(part => part.text).join('\n')
+  // 文件与记忆参考块位于前面，最后一个文本块才是本轮用户正文。
+  return message?.content.filter(part => part.type === 'text').at(-1)?.text
 }
 let cancelStarted
 let operationCalls = 0
@@ -299,6 +301,28 @@ try {
   await wxPlugin.dispose()
   assert.equal(wxListening, false)
   wxReceive = undefined
+  process.env.CHAT_BOT_COMMANDS = JSON.stringify({ access: { help: 'user', 'task.status': 'user', 'smoke.ping': 'user', 'memory.remember': 'user' },
+    names: { help: 'usage' }, aliases: { help: ['h'] } })
+  wxPlugin = ctx.plugin(plugin)
+  await wxPlugin.inertia
+  await waitFor(() => wxReceive)
+  const publicHelp = await wxSend('\\h', 'public-help', undefined, 'bob')
+  assert.match(publicHelp, /\/ping/)
+  assert.doesNotMatch(publicHelp, /\/(stop|result|input)\b/)
+  assert.equal(await wxSend('/ping', 'public-ping', undefined, 'bob'), 'native-extension-ok')
+  assert.match(await wxSend('/remember native-bob-reference', 'public-remember', undefined, 'bob'), /已保存/)
+  assert.equal(await wxSend('role-tool-smoke', 'public-command-still-restricted', undefined, 'bob'), 'operation-denied')
+  const restrictedSession = roleChecks.at(-1).sessionId
+  assert.equal(roleChecks.at(-1).visible, false)
+  assert.equal(operationCalls, 0)
+  const publicStatus = await wxSend('/status', 'public-status', undefined, 'bob')
+  assert.match(publicStatus, /已完成/)
+  assert.doesNotMatch(publicStatus, /\/result/)
+  assert.match(await wxSend('/stop', 'still-private-stop', undefined, 'bob'), /管理员/)
+  assert.equal(await wxSend('approval-smoke-input', 'public-command-still-no-approval', undefined, 'bob'), 'real-host-approval-rejected')
+  await wxPlugin.dispose()
+  assert.equal(wxListening, false)
+  wxReceive = undefined
   wxDeployment[0].adminUserIds = ['bob']
   process.env.CHAT_BOT_CHANNELS = JSON.stringify(wxDeployment)
   wxPlugin = ctx.plugin(plugin)
@@ -307,11 +331,11 @@ try {
   assert.equal(await wxSend('role-tool-smoke', 'operator-tool', undefined, 'bob'), 'operation-allowed')
   assert.equal(operationCalls, 1)
   assert.equal(roleChecks.at(-1).visible, true)
-  assert.notEqual(roleChecks[0].sessionId, roleChecks[1].sessionId)
+  assert.notEqual(restrictedSession, roleChecks.at(-1).sessionId)
   assert.equal(await wxSend('approval-smoke-input', 'admin-approval', undefined, 'bob'), 'real-host-approval-allowed-once')
   await wxPlugin.dispose()
   assert.equal(wxListening, false)
-  console.log('DSH 0.2.2-rc.5 宿主检查通过：管理员自动审批、普通用户审批拒绝、旧审批命令移除；文字、补充输入、记忆、文件桥接及工具/会话隔离正常；never 策略保持拒绝。')
+  console.log('DSH 0.2.2-rc.5 宿主检查通过：按命令开放权限、别名帮助、业务授权与重启生效；普通用户工具和审批仍受限；管理员自动审批、文字、输入、记忆、文件及会话隔离正常；never 策略保持拒绝。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1
