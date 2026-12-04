@@ -19,6 +19,7 @@ export function routeKey(route) {
         route.workspaceId, route.platform, route.botId, route.chatType,
         route.chatId, route.threadId ?? '', route.memberId ? 'per-user' : 'shared', route.memberId ?? '',
         ...(route.executionMode === 'restricted' ? ['restricted'] : []),
+        ...(route.attachmentReading ? ['attachment-read'] : []),
     ]);
 }
 /** 与工作区、策略无关的稳定投递身份。旧 qq- 前缀保留兼容，摘要始终包含真实平台和账号。 */
@@ -41,11 +42,19 @@ export class SessionRouter {
     }
     setModeResolver(resolve) { this.modeFor = resolve; }
     routeFor(message) {
+        return this.routeForScope(message, Boolean(message.attachments?.length && this.gateway.fileSupport?.readOnDemand));
+    }
+    routeForScope(message, attachmentReading) {
         const route = routeFor(message, this.policy);
-        return this.modeFor?.(message) === 'restricted'
-            ? { ...route, executionMode: 'restricted', ...(message.chatType === 'group' ? { memberId: message.senderId } : {}) } : route;
+        const restricted = this.modeFor?.(message) === 'restricted';
+        return { ...route, ...(restricted ? { executionMode: 'restricted' } : {}),
+            ...(attachmentReading ? { attachmentReading: true } : {}),
+            ...((restricted || attachmentReading) && message.chatType === 'group' ? { memberId: message.senderId } : {}) };
     }
     keyFor(message) { return routeKey(this.routeFor(message)); }
+    taskKeysFor(message) {
+        return [routeKey(this.routeForScope(message, false)), routeKey(this.routeForScope(message, true))];
+    }
     getOrCreate(message, signal) {
         const route = this.routeFor(message);
         const key = routeKey(route);

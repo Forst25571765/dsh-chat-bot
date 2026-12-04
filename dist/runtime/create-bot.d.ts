@@ -12,7 +12,7 @@ import type { DshGateway } from '../core/ports/backend.js';
 import type { CommandDefinition } from '../core/commands/registry.js';
 import type { CommandContext } from '../core/commands/types.js';
 import type { FileIngress, FileStore } from '../core/ports/files.js';
-import type { DshFileBridge } from '../host/dsh-files.js';
+import { type DshFileBridge } from '../host/dsh-files.js';
 export type { DshFileBridge } from '../host/dsh-files.js';
 import { type HostSessionController, type HostWorkspaceRegistry } from '../host/dsh-host-gateway.js';
 import { type HostControlContext } from '../host/interactions.js';

@@ -22,6 +22,12 @@ export declare class HostAccess {
     private readonly dispose;
     constructor(host: HostControlContext, store: Pick<BotRepository, 'pendingTasksForSession' | 'bindingForSession'>, auth: AuthorizationService);
     prepare(session: BackendSession): void;
+    isAttachmentSession(agent: HostAgent): boolean;
+    attachment(agent: HostAgent | undefined, fileId: string): {
+        task: import("../core/ports/repositories.js").TaskRecord;
+        file: import("../core/index.js").FileDescriptor;
+    };
+    private currentTask;
     private denial;
     close(): void;
 }

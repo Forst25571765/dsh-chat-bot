@@ -179,6 +179,21 @@ export class BotStore {
       OR NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.id = requests.id || ':result')`)
             .all().map(row => JSON.parse(String(row.data)));
     }
+    attachmentUses(fileId) {
+        const rows = this.db.prepare(`SELECT json_extract(input.value, '$.id') AS id,
+        max(json_extract(requests.data, '$.phase') != 'finished') AS active,
+        max(json_extract(requests.data, '$.finishedAt')) AS finishedAt
+      FROM requests, json_each(requests.data, '$.inputFiles') AS input
+      WHERE (? IS NULL OR json_extract(input.value, '$.id') = ?)
+      GROUP BY json_extract(input.value, '$.id')`).all(fileId ?? null, fileId ?? null);
+        const uses = new Map();
+        for (const row of rows) {
+            if (typeof row.id !== 'string')
+                continue;
+            uses.set(row.id, { active: row.active === 1, finishedAt: typeof row.finishedAt === 'number' ? row.finishedAt : undefined });
+        }
+        return uses;
+    }
     getInteraction(id) {
         const row = this.db.prepare('SELECT data FROM interactions WHERE id = ?').get(id);
         return row ? JSON.parse(String(row.data)) : undefined;

@@ -1,6 +1,7 @@
 import type { InteractionRepository, InteractionRecord, TaskRecord } from '../core/ports/repositories.js';
 import type { DshInteractionResponse } from './dsh-gateway.js';
 import type { HostScopedTools } from './access.js';
+import type { AttachmentToolRegistry } from './read-attachment.js';
 export interface HostAgent {
     readonly id: string;
     readonly session: {
@@ -22,7 +23,7 @@ interface HostQuestionWaiter {
     attachWait(agent: HostAgent, callId: string, signal: AbortSignal): AsyncIterable<unknown>;
 }
 export interface HostControlContext {
-    readonly tools?: Pick<HostScopedTools, 'guard'>;
+    readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<AttachmentToolRegistry>;
     readonly agents: {
         get(id: string): HostAgent | undefined;
         turnBoundaryOf(session: HostAgent['session']): {

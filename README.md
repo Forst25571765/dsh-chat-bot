@@ -29,6 +29,7 @@
 | `src/host/runtime.ts`、`src/host/config.ts`、`src/host/dsh-gateway.ts` | 原运行入口、配置和网关类型的兼容导出。 |
 | `src/host/dsh-host-gateway.ts` | 对接固定版本的 `sessionController` 与 `workspaceRegistry`，关联请求与真实回合。 |
 | `src/host/interactions.ts` | 自动同意当前管理员任务的审批、拒绝普通用户审批，桥接补充问题并维护宿主 timed wait 声明。 |
+| `src/storage/file-store.ts`、`src/host/read-attachment.ts` | 私有附件存储、过期清理，以及 DSH 按需读取文本和 PDF 的工具。 |
 | `src/storage/` | SQLite schema v3、稳定文件映射、事务与单实例锁；保存业务状态、记忆和回复引用。 |
 | `src/index.ts`、`src/standalone.ts` | 分别提供 DSH 插件入口和独立运行入口。 |
 | `.nvmrc`、`.npmrc`、`package.json`、`package-lock.json` | 声明开发环境、依赖版本及完整依赖树。 |
@@ -139,7 +140,7 @@ QQ_REPLY_TTL_MS=240000
 
 管理员名单只从部署配置读取，不提供聊天命令增删。QQ 在本机 `.env` 中设置 `QQ_OWNER_USER_ID` 为主人、`QQ_ADMIN_USER_IDS=用户OpenID1,用户OpenID2` 为额外管理员；额外名单留空时只有主人。微信对应 `WEIXIN_OWNER_USER_ID` 和 `WEIXIN_ADMIN_USER_IDS`；使用 `CHAT_BOT_CHANNELS` 时配置每个渠道账号的 `ownerUserId`、`adminUserIds`。修改后重启实例生效。仓库的 `.env.example` 只保存模板，真实身份名单保存在本机 `.env`。
 
-DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装最终执行守卫：普通模式只允许已有的 web_search/web_fetch，授权附件仍通过 FileService 和可选文件桥读取；终端、本机任意文件读取、写入及其他工具均拒绝。搜索依赖宿主已配置服务，文件依赖扩展实现。管理员任务触发 DSH 审批时由插件自动同意，无需手动确认；宿主沙箱和明确拒绝仍生效。每次工具调用检查当前身份，管理员被撤销后旧操作回合不能继续执行或回传结果；无需为此新建通用角色框架。
+DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装最终执行守卫。普通文字会话只允许已有的 `web_search` 和 `web_fetch`，附件阅读会话只允许 `read_attachment`。管理员的操作会话触发 DSH 审批时由插件自动同意，宿主沙箱和明确拒绝仍生效。每次工具调用检查当前身份，管理员被撤销后旧操作回合不能继续执行或回传结果。
 
 通常无需配置渠道 permissions 数组。若设置，它作为部署权限上限继续生效，公开命令也不能绕过。普通模式内部的 task.read/memory.read 用于接收本人结果和读取可见资料；系统命令是否开放另由命令 access 决定。
 
@@ -229,7 +230,7 @@ import { createWeixinAdapter, type WeixinClient } from 'dsh-chat-bot/weixin'
 
 ### 文件接口与接入边界
 
-已预留并接通可注入的文件接口；当前内置 QQ 接入和微信文字客户端仍不提供真实文件上传下载、PDF 解析或平台文件发送。进入核心的标准化附件在缺少实现时会被明确拒绝，避免把“翻译这个 PDF”仅作为文字提交给模型；QQ 原始文件事件的识别仍须由后续渠道实现。测试使用内存文件、文件桥和模拟发送验证扩展链路，不能作为真实 PDF 翻译验收。
+DSH 插件默认使用 Bot 本地文件存储和 `read_attachment` 工具。模型收到附件清单后，可按文件 ID、页码和字符位置读取本轮已授权的附件。工具支持 UTF-8 文本和有文字层的 PDF，无法读取时会返回错误。QQ 和微信的文件下载、上传及平台发送由各自渠道适配器接入。
 
 | 接口/字段 | 职责与接入位置 |
 | --- | --- |
@@ -241,19 +242,19 @@ import { createWeixinAdapter, type WeixinClient } from 'dsh-chat-bot/weixin'
 | `TaskOutcome.files` / `ReplyContent.files` | 返回文件结果，可与文字同时存在，持久化文件引用而非二进制。 |
 | `ChannelAdapter.sendFiles` / `FileTransfer` | 平台实现文件发送；核心提供描述及受授权保护的 open 流，不把任意 URL/路径当作可下载文件。 |
 
-类型和 FileService 从 `dsh-chat-bot/core` 导出，DshFileBridge 从 `dsh-chat-bot/runtime` 导出。程序装配时向 createBot 注入 fileStore；向 startDshBot 注入 fileStore 和 dshFiles。DSH 插件可提供 botFileStore、dshFileBridge 服务。
+类型和 FileService 从 `dsh-chat-bot/core` 导出，DshFileBridge 从 `dsh-chat-bot/runtime` 导出。程序装配时可向 createBot 注入 fileStore，或通过 startDshBot 装配 DSH 的默认实现。DSH 插件可提供 botFileStore、dshFileBridge 服务覆盖对应实现。
 
 渠道工厂的 context.files.receive 是入站文件入口，只可在监听启动后调用。先构造真实账号、聊天、发送者与消息身份，传入附件名称、类型、稳定 sourceId 和按需读取的字节流，取得 FileRef 后放进消息 attachments。入口在读取流前鉴权；实际平台下载留在渠道层。当前系统命令不接收附件，文件作为普通任务提交。
 
-普通会话默认可通过 file.write/read 接收并读取自己的授权附件，默认不具备 file.send/delete；公开命令可在本次请求的服务视图内获得其声明的托管文件权限，仍检查文件归属、原请求、有效期和大小。可选渠道 permissions 数组能够进一步收紧能力。模型文件工具权限独立控制，实际文件扩展仍须另行接入。
+普通用户默认可通过 `file.write` 和 `file.read` 接收并读取自己的授权附件。可选渠道 `permissions` 数组作为权限上限。内置附件阅读在独立的只读会话中运行，群聊按发送者隔离。该会话对所有角色只开放 `read_attachment`，工具每次校验当前任务和附件归属。`/status`、`/stop`、`/result` 可在原聊天定位本人附件任务，执行仍受各命令的权限配置约束。
 
 文件绑定逻辑 Bot、工作区、平台、账号、聊天/话题及所有者，群聊不自动向其他成员开放文件接口；输出还必须属于原请求。发到群里的文件依照平台规则对群成员可见，托管授权不控制已发送副本。此检查只约束托管文件接口，DSH 工作区内的系统文件访问仍由宿主工具与运行环境控制。不同 Session 不构成操作系统文件隔离。
 
-默认每次最多 8 个文件，单文件 20 MiB、总计 50 MiB。可用 CHAT_BOT_FILES JSON 配置 maxFiles、maxFileBytes、maxTotalBytes、allowedMediaTypes；这仅调整预算，不会自动安装文件实现。当前文件桥返回的文本块合计最多 65536 个 JSON UTF-8 字节；较大文件须由实际桥接实现分块或通过受控工具处理，不能无限填进 Prompt。
+默认每次最多 8 个文件，单文件 20 MiB、总计 50 MiB。可用 `CHAT_BOT_FILES` JSON 配置 `maxFiles`、`maxFileBytes`、`maxTotalBytes`，并用可选的 `allowedMediaTypes` 收紧允许上传的类型。默认上传允许各类型文件，读取工具按实际内容选择解析方式。内置工具每次返回最多 4000 个 Unicode 字符，PDF 支持按页读取，长内容可用 `offset` 续读。自定义文件桥的文本块合计最多 65536 个 JSON UTF-8 字节。
 
 结果文件发送前重新检查归属、有效期和权限。渠道不支持发送时给出明确文字提示，文件结果保持 blocked；发送结果不明记为 unknown，不自动重发，管理员可通过新消息 /result 取回本人结果。文字与文件不是平台原子操作，文字成功后文件失败时整组记为 unknown。元数据临时不可读时保留待发送状态，等待恢复扫描。
 
-文件正文及元数据的长期保存由 FileStore 实现负责，注入方管理其生命周期；SQLite 仅保存输入描述、作用域和结果引用，现有 schema v3 的可选 JSON 字段兼容旧任务。模型给出的任意文件路径/URL 不会自动成为可发送文件，实际桥须登记并验证产物。
+默认原件存放在 Bot 数据库旁的私有 `.attachments` 目录。未关联任务的文件从上传成功起保留 24 小时，已关联的文件从最后一个任务结束起保留 24 小时，活跃任务引用的文件会继续保留。Bot 在启动和运行期间清理过期原件，读取时直接核对过期时间。附件工具返回的文字随 DSH 会话历史保存。SQLite 记录任务和文件引用，自定义 `FileStore` 的生命周期由注入方管理。
 
 ### 模型配置
 

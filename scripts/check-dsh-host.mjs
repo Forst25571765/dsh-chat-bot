@@ -41,6 +41,7 @@ const { SessionRouter, requestIdFor } = await load(join(repo, 'dist', 'core', 's
 const { DshConversation, isControlMessage } = await load(join(repo, 'dist', 'handlers', 'dsh.js'))
 const { HostInteractions } = await load(join(repo, 'dist', 'host', 'interactions.js'))
 const { runBot } = await load(join(repo, 'dist', 'core', 'bot.js'))
+const { startDshBot } = await load(join(repo, 'dist', 'runtime', 'create-bot.js'))
 const patch = join(dir, 'smoke.patch.yml')
 writeFileSync(patch, '- id: session-telemetry-otel\n  disabled: true\n')
 const requests = []
@@ -54,6 +55,8 @@ const inputOf = request => {
 }
 let cancelStarted
 let operationCalls = 0
+let nativeReadFileId
+const nativeReadMarker = 'native-reader-content-only-in-stored-file'
 const roleChecks = []
 const cancellation = new Promise(resolve => { cancelStarted = resolve })
 
@@ -75,6 +78,24 @@ class Adapter extends LlmAdapter {
       roleChecks.push({ sessionId: agent.id, result: result.results[0].result,
         visible: ctx.tools.get('bot_smoke_operation', agent) !== undefined })
       text = result.results[0].result.isError ? 'operation-denied' : 'operation-allowed'
+    }
+    if (input === 'native-read-attachment') {
+      const agent = ctx.agents.requireInitiator()
+      const tools = agent.ctx.get('tools')
+      assert.ok(contains(options, nativeReadFileId))
+      assert.ok(!contains(options, nativeReadMarker))
+      const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
+      try {
+        assert.deepEqual(tools.schemas(agent, toolSet).map(schema => schema.name), ['read_attachment'])
+        const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
+          { type: 'tool-call', id: 'native-read', name: 'read_attachment', arguments: JSON.stringify({ fileId: nativeReadFileId }) },
+          { type: 'tool-call', id: 'native-denied', name: 'bot_smoke_operation', arguments: '{}' },
+        ] })
+        const [read, denied] = result.results
+        assert.equal(read.result.isError, false, JSON.stringify(read.result.content))
+        assert.equal(denied.result.isError, true)
+        text = read.result.content.find(block => block.type === 'text').text
+      } finally { toolSet.dispose() }
     }
     if (input === 'approval-smoke-input') {
       const agent = ctx.agents.requireInitiator()
@@ -339,7 +360,34 @@ try {
   assert.equal(await wxSend('approval-smoke-input', 'admin-approval', undefined, 'bob'), 'real-host-approval-allowed-once')
   await wxPlugin.dispose()
   assert.equal(wxListening, false)
-  console.log('DSH 0.2.2-rc.5 宿主检查通过：按命令开放权限、别名帮助、业务授权与重启生效；普通用户工具和审批仍受限；管理员自动审批、文字、输入、记忆、文件及会话隔离正常；never 策略保持拒绝。')
+
+  const attachmentLifetime = new AbortController()
+  let receiveAttachmentMessage, fileIngress
+  const attachmentReplies = []
+  const reading = startDshBot({ ...settings, id: 'native-read-attachment', dataDir: join(dir, 'attachment-bot') },
+    [{ platform: 'weixin', accountId: 'native-reader', ownerUserId: 'alice', allowedUserIds: [], allowedGroupIds: [] }],
+    ctx, attachmentLifetime.signal, console, { factories: { weixin(_deployment, { files }) {
+      fileIngress = files
+      return { async listen(receive, signal, ready) {
+        receiveAttachmentMessage = receive
+        ready?.()
+        if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      } }
+    } } })
+  try {
+    await waitFor(() => receiveAttachmentMessage)
+    const message = { platform: 'weixin', botId: 'native-reader', chatType: 'direct', chatId: 'alice', senderId: 'alice',
+      messageId: 'read-text', text: 'native-read-attachment' }
+    const file = await fileIngress.receive(message, { name: 'memo.txt', mediaType: 'application/octet-stream', sourceId: 'memo' },
+      (async function* () { yield Buffer.from(nativeReadMarker) })(), attachmentLifetime.signal)
+    nativeReadFileId = file.id
+    const previousCalls = operationCalls
+    await receiveAttachmentMessage({ message: { ...message, attachments: [file] }, reply: async text => attachmentReplies.push(text) })
+    assert.match(attachmentReplies[0], new RegExp(nativeReadMarker))
+    assert.equal(operationCalls, previousCalls)
+  } finally { attachmentLifetime.abort(); await reading }
+
+  console.log('DSH 0.2.2-rc.5 宿主检查通过：命令开放、权限隔离、重启恢复、管理员审批、文字、输入、记忆、附件按需读取及只读守卫正常。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1

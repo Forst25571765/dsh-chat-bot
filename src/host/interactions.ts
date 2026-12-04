@@ -5,6 +5,7 @@ import { inputUnavailableText } from '../core/services/interaction.js'
 import type { DshInteractionResponse } from './dsh-gateway.js'
 import { object, type HostEvent } from './dsh-host-gateway.js'
 import type { HostScopedTools } from './access.js'
+import type { AttachmentToolRegistry } from './read-attachment.js'
 
 export interface HostAgent {
   readonly id: string
@@ -23,7 +24,7 @@ interface HostQuestionWaiter {
 }
 
 export interface HostControlContext {
-  readonly tools?: Pick<HostScopedTools, 'guard'>
+  readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<AttachmentToolRegistry>
   readonly agents: {
     get(id: string): HostAgent | undefined
     turnBoundaryOf(session: HostAgent['session']): { readonly openTurnStartSeq: number | null; readonly lastTurn: number }
@@ -86,7 +87,8 @@ export class HostInteractions {
     const agent = request.agent
     const task = agent && this.taskFor(agent)
     if (!agent || !task) return next()
-    const permitted = !task.cancelRequested && task.session.route.executionMode !== 'restricted' && this.canInteract(task)
+    const permitted = !task.cancelRequested && !task.session.route.attachmentReading
+      && task.session.route.executionMode !== 'restricted' && this.canInteract(task)
     if (kind === 'approval') {
       // 仅自动批准本 Bot 当前管理员任务；宿主审计和强制拒绝策略仍由宿主执行。
       return Promise.resolve(permitted && !this.lifetime.aborted && !request.signal?.aborted ? 'allowed-once' : 'rejected')

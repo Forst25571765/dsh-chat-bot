@@ -14,7 +14,7 @@ export class RecoveryService {
     const { store, router, gateway, log } = this.options
     for (const task of store.recoverableTasks()) {
       signal.throwIfAborted()
-      if (!this.options.auth.allowed(task.message) || task.routeKey !== router.keyFor(task.message)) continue
+      if (!this.options.auth.allowed(task.message) || !router.taskKeysFor(task.message).includes(task.routeKey)) continue
       try {
         const snapshot = await gateway.getTask(taskRef(task), signal)
         if (snapshot.state !== 'queued' && snapshot.state !== 'running') this.delivery.enqueue(task, snapshot)

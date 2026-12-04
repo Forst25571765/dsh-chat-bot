@@ -16,6 +16,7 @@ export interface TaskRecord {
   readonly message: ChatMessage
   readonly replyAddress?: ReplyAddress
   readonly createdAt?: number
+  readonly finishedAt?: number
   readonly phase: 'prepared' | 'submitted' | 'uncertain' | 'finished'
   readonly afterSeq: number
   readonly referenceFacts?: readonly import('./backend.js').ReferenceFact[]

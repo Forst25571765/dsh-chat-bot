@@ -13,11 +13,13 @@ import type { DshGateway } from '../core/ports/backend.js'
 import type { CommandDefinition } from '../core/commands/registry.js'
 import type { CommandContext } from '../core/commands/types.js'
 import type { FileIngress, FileStore } from '../core/ports/files.js'
-import type { DshFileBridge } from '../host/dsh-files.js'
+import { attachmentReadBridge, type DshFileBridge } from '../host/dsh-files.js'
 export type { DshFileBridge } from '../host/dsh-files.js'
 import { HostAccess } from '../host/access.js'
+import { registerAttachmentReader } from '../host/read-attachment.js'
 import { createCommandRegistry } from '../commands/index.js'
 import { BotStore } from '../storage/bot-store.js'
+import { LocalFileStore } from '../storage/file-store.js'
 import { resolveBotStorePath } from '../storage/location.js'
 import { DshHostGateway, type HostSessionController, type HostWorkspaceRegistry } from '../host/dsh-host-gateway.js'
 import { HostInteractions, type HostControlContext } from '../host/interactions.js'
@@ -84,12 +86,27 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     readonly fileStore?: FileStore; readonly dshFiles?: DshFileBridge } = {}): Promise<void> {
   if (signal.aborted) return
   const env = options.env ?? process.env
-  const store = new BotStore(resolveBotStorePath(config.dataDir, config.id ?? 'default', deployments))
+  const storePath = resolveBotStorePath(config.dataDir, config.id ?? 'default', deployments)
+  const store = new BotStore(storePath)
   const local = new AbortController()
   const lifetime = AbortSignal.any([signal, local.signal])
   let interactions: HostInteractions | undefined
   let access: HostAccess | undefined
+  let disposeReader: (() => void) | undefined
+  let fileSweep: ReturnType<typeof setInterval> | undefined
   try {
+    const toolRegistry = !options.dshFiles && host.tools?.register ? { register: host.tools.register.bind(host.tools) } : undefined
+    const localFiles = !options.fileStore && toolRegistry ? new LocalFileStore(`${storePath}.attachments`, store) : undefined
+    const fileStore = options.fileStore ?? localFiles
+    const dshFiles = options.dshFiles ?? (toolRegistry && attachmentReadBridge)
+    if (localFiles) {
+      const sweep = (startup = false) => {
+        try { localFiles.sweep(startup) }
+        catch (error) { log.warn('附件清理失败：' + errorLabel(error)) }
+      }
+      sweep(true)
+      fileSweep = setInterval(sweep, 60_000).unref()
+    }
     const contexts: ReplyContextRepository = { getReplyContext: id => store.getReplyContext(id), putReplyContext: value => store.putReplyContext(value) }
     let fileService: FileIngress | undefined
     const bindings: ChannelBinding[] = []
@@ -118,11 +135,19 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)),
       task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
     const integration: { host: DshBotHost; interactions: HostInteractions; access?: HostAccess } = { host, interactions }
-    const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, options.dshFiles)
-    bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore: options.fileStore })
+    const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles)
+    bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore })
     access = integration.access = new HostAccess(host, store, bot.auth)
     fileService = bot.application.services.files
+    if (toolRegistry) disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files)
     log.info('Bot 核心已启动，注册渠道数：' + bindings.length + '。')
     await bot.run(lifetime)
-  } finally { local.abort(); access?.close(); interactions?.close(); store.close() }
+  } finally {
+    local.abort()
+    clearInterval(fileSweep)
+    disposeReader?.()
+    access?.close()
+    interactions?.close()
+    store.close()
+  }
 }

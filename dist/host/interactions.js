@@ -57,7 +57,8 @@ export class HostInteractions {
         const task = agent && this.taskFor(agent);
         if (!agent || !task)
             return next();
-        const permitted = !task.cancelRequested && task.session.route.executionMode !== 'restricted' && this.canInteract(task);
+        const permitted = !task.cancelRequested && !task.session.route.attachmentReading
+            && task.session.route.executionMode !== 'restricted' && this.canInteract(task);
         if (kind === 'approval') {
             // 仅自动批准本 Bot 当前管理员任务；宿主审计和强制拒绝策略仍由宿主执行。
             return Promise.resolve(permitted && !this.lifetime.aborted && !request.signal?.aborted ? 'allowed-once' : 'rejected');

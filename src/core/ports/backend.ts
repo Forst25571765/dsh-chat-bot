@@ -10,6 +10,8 @@ export interface ConversationRoute extends Pick<
   readonly memberId?: string
   /** 缺省为管理员操作路线；受限会话使用独立绑定键。 */
   readonly executionMode?: 'restricted'
+  /** 托管附件在单独的只读会话中按需读取。 */
+  readonly attachmentReading?: true
 }
 
 export interface CreateSessionRequest {

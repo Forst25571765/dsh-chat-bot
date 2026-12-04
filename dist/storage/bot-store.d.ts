@@ -1,5 +1,9 @@
 export type { SessionBinding, TaskRecord, InputQuestion, InteractionRecord, CommandRecord, OutboxRecord } from '../core/ports/repositories.js';
 import type { BotRepository, SessionBinding, TaskRecord, InteractionRecord, CommandRecord, OutboxRecord, EventRecord, MemoryItem, ReplyContextRecord } from '../core/ports/repositories.js';
+export interface AttachmentUse {
+    readonly active: boolean;
+    readonly finishedAt?: number;
+}
 /** 一个数据库由一个 Bot 实例持有；SQLite 事务保护创建意图与请求记录。 */
 export declare class BotStore implements BotRepository {
     private readonly db;
@@ -18,6 +22,7 @@ export declare class BotStore implements BotRepository {
     pendingTasksForSession(sessionId: string): TaskRecord[];
     tasksForRoute(key: string): TaskRecord[];
     recoverableTasks(): TaskRecord[];
+    attachmentUses(fileId?: string): ReadonlyMap<string, AttachmentUse>;
     getInteraction(id: string): InteractionRecord | undefined;
     saveInteraction(value: InteractionRecord): void;
     interactionsForTask(taskId: string): InteractionRecord[];

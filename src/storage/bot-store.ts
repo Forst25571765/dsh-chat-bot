@@ -7,6 +7,11 @@ import { BotError } from '../core/errors.js'
 export type { SessionBinding, TaskRecord, InputQuestion, InteractionRecord, CommandRecord, OutboxRecord } from '../core/ports/repositories.js'
 import type { BotRepository, SessionBinding, TaskRecord, InteractionRecord, CommandRecord, OutboxRecord, EventRecord, MemoryItem, ReplyContextRecord } from '../core/ports/repositories.js'
 
+export interface AttachmentUse {
+  readonly active: boolean
+  readonly finishedAt?: number
+}
+
 /** 一个数据库由一个 Bot 实例持有；SQLite 事务保护创建意图与请求记录。 */
 export class BotStore implements BotRepository {
   private readonly db: DatabaseSync
@@ -173,6 +178,21 @@ export class BotStore implements BotRepository {
     return this.db.prepare(`SELECT data FROM requests WHERE json_extract(data, '$.phase') != 'finished'
       OR NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.id = requests.id || ':result')`)
       .all().map(row => JSON.parse(String(row.data)) as TaskRecord)
+  }
+
+  attachmentUses(fileId?: string): ReadonlyMap<string, AttachmentUse> {
+    const rows = this.db.prepare(`SELECT json_extract(input.value, '$.id') AS id,
+        max(json_extract(requests.data, '$.phase') != 'finished') AS active,
+        max(json_extract(requests.data, '$.finishedAt')) AS finishedAt
+      FROM requests, json_each(requests.data, '$.inputFiles') AS input
+      WHERE (? IS NULL OR json_extract(input.value, '$.id') = ?)
+      GROUP BY json_extract(input.value, '$.id')`).all(fileId ?? null, fileId ?? null)
+    const uses = new Map<string, AttachmentUse>()
+    for (const row of rows) {
+      if (typeof row.id !== 'string') continue
+      uses.set(row.id, { active: row.active === 1, finishedAt: typeof row.finishedAt === 'number' ? row.finishedAt : undefined })
+    }
+    return uses
   }
 
   getInteraction(id: string): InteractionRecord | undefined {

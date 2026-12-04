@@ -19,10 +19,12 @@ export declare class SessionRouter {
     private readonly gateway;
     private readonly creationQueue;
     private modeFor?;
-    constructor(policy: SessionPolicy, store: SessionRepository, gateway: Pick<BackendGateway, 'createSession'>);
+    constructor(policy: SessionPolicy, store: SessionRepository, gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>);
     setModeResolver(resolve: (message: ChatMessage) => 'restricted' | 'operator'): void;
     routeFor(message: ChatMessage): ConversationRoute;
+    private routeForScope;
     keyFor(message: ChatMessage): string;
+    taskKeysFor(message: ChatMessage): readonly string[];
     getOrCreate(message: ChatMessage, signal: AbortSignal): Promise<BackendSession>;
     reset(message: ChatMessage, requestId: string, signal: AbortSignal, assertIdle: (session: BackendSession) => Promise<void>): Promise<void>;
 }

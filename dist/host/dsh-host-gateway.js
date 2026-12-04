@@ -36,7 +36,8 @@ export class DshHostGateway {
         this.files = files;
     }
     get fileSupport() {
-        return { input: Boolean(this.files?.prepareInputs), output: Boolean(this.files?.collectOutputs), acceptedMediaTypes: this.files?.acceptedMediaTypes };
+        return { input: Boolean(this.files?.prepareInputs), output: Boolean(this.files?.collectOutputs),
+            acceptedMediaTypes: this.files?.acceptedMediaTypes, readOnDemand: this.files?.readOnDemand };
     }
     assertWorkspace(workspaceId, sessionId) {
         const workspace = this.workspaces.get(workspaceId);
@@ -48,8 +49,9 @@ export class DshHostGateway {
     }
     async createSession(request, signal) {
         signal.throwIfAborted();
-        if (request.route.executionMode === 'restricted' && !this.integration?.access)
+        if ((request.route.executionMode === 'restricted' || request.route.attachmentReading) && !this.integration?.access) {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。');
+        }
         this.assertWorkspace(request.route.workspaceId);
         // 只对尚未提交消息的创建意图调用 create；已有活动绑定直接复用。
         const created = await abortable(this.controller.create({
@@ -66,6 +68,7 @@ export class DshHostGateway {
         const route = session.route;
         const inputFiles = request.inputFiles ?? [];
         if (!sameFileRefs(message.attachments, inputFiles) || (inputFiles.length && !this.files?.prepareInputs)
+            || (inputFiles.length && this.files?.readOnDemand && !route.attachmentReading)
             || (inputFiles.length && this.files?.acceptedMediaTypes && inputFiles.some(file => !this.files.acceptedMediaTypes.includes(file.mediaType)))) {
             throw new BotError('FILE_INPUT_UNAVAILABLE', '附件未经过授权文件接口，或 DSH 尚未接入此类文件。');
         }
@@ -90,8 +93,9 @@ export class DshHostGateway {
             throw new BotError('ROUTE_MISMATCH', '会话不属于该聊天绑定，已拒绝提交。');
         }
         this.assertWorkspace(route.workspaceId, session.sessionId);
-        if (route.executionMode === 'restricted' && !this.integration?.access)
+        if ((route.executionMode === 'restricted' || route.attachmentReading) && !this.integration?.access) {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。');
+        }
         const existing = this.store.getTask(requestId);
         if (existing) {
             if (existing.session.sessionId !== session.sessionId || existing.routeKey !== routeKey(route)
@@ -184,8 +188,9 @@ export class DshHostGateway {
         const record = this.record(task);
         if (record.phase === 'finished' && record.outcome)
             return record.outcome;
-        if (record.session.route.executionMode === 'restricted' && !this.integration?.access)
+        if ((record.session.route.executionMode === 'restricted' || record.session.route.attachmentReading) && !this.integration?.access) {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', '受限任务缺少执行守卫，已停止恢复。');
+        }
         const state = await this.controller.state({ sessionId: task.sessionId }, signal);
         this.integration?.access?.prepare(record.session);
         const events = await this.eventsAfter(task.sessionId, record.afterSeq, state.cursor, signal);
@@ -249,7 +254,8 @@ export class DshHostGateway {
                 : failed(task, 'REQUEST_NOT_FOUND', '未能确认该消息进入了 DSH 回合，请在 DSH 界面核对后重新发起任务。');
         }
         if (outcome) {
-            this.store.saveTask({ ...this.store.getTask(record.requestId), phase: 'finished', outcome });
+            const finishedAt = typeof end?.time === 'number' && Number.isFinite(end.time) ? end.time : Date.now();
+            this.store.saveTask({ ...this.store.getTask(record.requestId), phase: 'finished', outcome, finishedAt });
             return outcome;
         }
         return { task, state: ownTurn === undefined ? 'queued' : 'running' };
@@ -297,7 +303,7 @@ export class DshHostGateway {
                 this.store.saveTask({ ...this.record(task), cancelRequested: true });
                 try {
                     await abortable(this.controller.updateQueue({ sessionId: task.sessionId, itemId: item.id, action: { kind: 'remove' } }), signal);
-                    this.store.saveTask({ ...this.record(task), phase: 'finished', outcome: { task, state: 'cancelled' } });
+                    this.store.saveTask({ ...this.record(task), phase: 'finished', outcome: { task, state: 'cancelled' }, finishedAt: Date.now() });
                     return;
                 }
                 catch {

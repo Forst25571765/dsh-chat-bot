@@ -3,6 +3,7 @@ import type { AuthorizationService } from '../core/authorization.js'
 import type { BackendSession } from '../core/ports/backend.js'
 import type { BotRepository } from '../core/ports/repositories.js'
 import type { HostAgent, HostControlContext } from './interactions.js'
+import { attachmentReadTool } from './dsh-files.js'
 
 interface Execution { readonly name: string; readonly agent?: HostAgent }
 export interface HostScopedTools {
@@ -12,7 +13,11 @@ export interface HostScopedTools {
 }
 
 const readonlyTools = ['web_search', 'web_fetch'] as const
-const installed = new WeakMap<HostAgent, { owner: HostAccess; restricted: boolean }>()
+interface InstalledAccess {
+  owner: HostAccess
+  readonly mode: 'attachment' | 'restricted' | 'operator'
+}
+const installed = new WeakMap<HostAgent, InstalledAccess>()
 
 /** 固定版本 DSH 的作用域限制和最终执行守卫；不依靠模型识别用户角色。 */
 export class HostAccess {
@@ -33,33 +38,64 @@ export class HostAccess {
     if (!agent || !tools || typeof tools.restrict !== 'function' || typeof tools.guard !== 'function' || typeof tools.get !== 'function') {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少当前版本所需的工具隔离接口，已拒绝提交。')
     }
-    const restricted = session.route.executionMode === 'restricted'
+    const mode = session.route.attachmentReading ? 'attachment' : session.route.executionMode ?? 'operator'
     const previous = installed.get(agent)
     if (previous) {
-      if (previous.restricted !== restricted) throw new BotError('SESSION_MODE', '不能在同一 DSH 会话内混用受限和操作模式。')
+      if (previous.mode !== mode) throw new BotError('SESSION_MODE', '不能在同一 DSH 会话内混用不同的工具权限。')
       previous.owner = this
       return
     }
-    if (restricted) tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) })
-    const binding = { owner: this, restricted }
+    if (mode === 'attachment') tools.restrict({ allow: [attachmentReadTool] })
+    if (mode === 'restricted') tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) })
+    const binding: InstalledAccess = { owner: this, mode }
     installed.set(agent, binding)
     tools.guard(execution => binding.owner.denial(agent, execution))
   }
 
+  isAttachmentSession(agent: HostAgent): boolean {
+    return this.store.bindingForSession(agent.id)?.session.route.attachmentReading === true
+  }
+
+  attachment(agent: HostAgent | undefined, fileId: string) {
+    const task = agent && this.currentTask(agent)
+    const file = task?.inputFiles?.find(value => value.id === fileId)
+    if (!task?.session.route.attachmentReading || task.cancelRequested || !file) {
+      throw new BotError('FILE_ACCESS_DENIED', '只能读取当前任务已获授权的附件。')
+    }
+    this.auth.require(task.message, 'file.read')
+    return { task, file }
+  }
+
+  private currentTask(agent: HostAgent) {
+    if (this.closed || this.host.agents.get(agent.id) !== agent) {
+      throw new BotError('HOST_ACCESS_DENIED', 'Bot 权限检查已关闭，不能继续执行工具。')
+    }
+    const boundary = this.host.agents.turnBoundaryOf(agent.session)
+    const tasks = this.store.pendingTasksForSession(agent.id).filter(task => task.turn === boundary.lastTurn)
+    if (boundary.openTurnStartSeq === null || tasks.length !== 1) {
+      throw new BotError('HOST_ACCESS_DENIED', '工具调用不属于可验证的 Bot 当前任务。')
+    }
+    const task = tasks[0]!
+    const actor = this.auth.require(task.message, 'chat.submit')
+    if ((task.session.route.executionMode === 'restricted') === actor.administrator) {
+      throw new BotError('HOST_ACCESS_DENIED', '用户身份已变化，请使用新消息进入对应会话。')
+    }
+    return task
+  }
+
   private denial(agent: HostAgent, execution: Execution): string | undefined {
     try {
-      if (this.closed || this.host.agents.get(agent.id) !== agent) return 'Bot 权限检查已关闭，不能继续执行工具。'
-      const boundary = this.host.agents.turnBoundaryOf(agent.session)
-      const tasks = this.store.pendingTasksForSession(agent.id).filter(task => task.turn === boundary.lastTurn)
-      if (boundary.openTurnStartSeq === null || tasks.length !== 1) return '工具调用不属于可验证的 Bot 当前任务。'
-      const task = tasks[0]!
-      const actor = this.auth.require(task.message, 'chat.submit')
-      const restricted = task.session.route.executionMode === 'restricted'
-      if (restricted === actor.administrator) return '用户身份已变化，请使用新消息进入对应会话。'
-      if (restricted && !readonlyTools.includes(execution.name as typeof readonlyTools[number])) {
+      const task = this.currentTask(agent)
+      if (task.session.route.attachmentReading) {
+        return execution.name === attachmentReadTool ? undefined : '附件阅读会话只允许读取本次附件，不能执行其他工具。'
+      }
+      if (execution.name === attachmentReadTool) return '只能在附件阅读会话中读取本次附件。'
+      if (task.session.route.executionMode === 'restricted' && !readonlyTools.includes(execution.name as typeof readonlyTools[number])) {
         return '普通用户仅可问答、阅读授权附件和搜索公开网页，不能执行电脑操作。'
       }
-    } catch { return '当前用户或任务已无工具执行权限。' }
+    } catch (error) {
+      return error instanceof BotError && error.code === 'HOST_ACCESS_DENIED' ? error.message : '当前用户或任务已无工具执行权限。'
+    }
   }
 
   // 留下拒绝状态，防止卸载时正在运行的任务因移除限制而获得更多能力。

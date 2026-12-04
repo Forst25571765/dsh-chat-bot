@@ -83,7 +83,9 @@ export class DeliveryService {
             store.setOutboxState(item.id, 'blocked');
             return false;
         }
-        if (!auth.allowed(item.message, item.permissions ?? (item.kind === 'command' ? ['help.read'] : ['task.read'])) || item.routeKey !== router.keyFor(item.message)) {
+        const routeMatches = item.kind !== 'command' && item.taskId
+            ? router.taskKeysFor(item.message).includes(item.routeKey) : item.routeKey === router.keyFor(item.message);
+        if (!auth.allowed(item.message, item.permissions ?? (item.kind === 'command' ? ['help.read'] : ['task.read'])) || !routeMatches) {
             store.setOutboxState(item.id, 'blocked');
             return false;
         }

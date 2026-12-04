@@ -12,7 +12,7 @@
 | 微信 | 可注入 WeixinClient 的文字适配器、就绪通知、原路回复；满足明确有效性条件时可持久化恢复上下文。真实登录/网络客户端另行提供。 |
 | 核心业务 | 分渠道授权、统一队列与去重、注册命令、共享/按成员会话、任务控制、管理员自动审批与补充输入。 |
 | 长期记忆 | 显式保存、列表、删除、按受众范围检索，并将选中资料交给目标 DSH 回合。 |
-| 文件扩展 | 托管引用、独立文件授权、可注入存储/DSH 文件桥、可选渠道文件发送及结果恢复；真实平台文件收发与 PDF 解析须另接实现。 |
+| 文件扩展 | Bot 私有存储及过期清理、附件只读会话、按需读取 UTF-8 文本和 PDF。渠道适配器接入平台文件收发，可注入文件桥登记产物并恢复投递。 |
 | 后端 | 固定版本 DSH 的会话、任务及原生交互适配；模型配置与凭据由 DSH 管理。 |
 | 持久化 | SQLite schema v3，保留历史请求和会话引用，记录事件分类、逻辑身份、记忆和回复上下文。 |
 
@@ -194,7 +194,7 @@ runtime/config 读取并归一化部署配置；runtime/create-bot 创建存储�
 
 文件通过 ChatMessage.attachments 和 TaskOutcome.files 传递托管引用。FileStore 保存私有内容与元数据，核心 FileService 授权并生成受控 FileTransfer；DSH 文件桥负责输入的宿主文本转换和输出产物登记。未配置输入能力时不提交附件任务，缺少发送能力时提示用户并阻止把文件结果标成 sent。字节流、下载凭据和任意本机路径不进入通用文件引用或 outbox。
 
-createBot 接收可选 fileStore，startDshBot 还接收 dshFiles；插件通过 botFileStore/dshFileBridge 服务装配。渠道工厂另有按原账号绑定的 FileIngress，授权后接收入站字节；渠道 sendFiles 是出站扩展。输入描述与结果引用复用 SQLite 的可选 JSON 字段，文件内容由注入存储独立管理。
+createBot 接收可选 fileStore，startDshBot 默认装配本地存储和 `read_attachment`，插件可通过 botFileStore/dshFileBridge 服务覆盖默认实现。渠道工厂通过按原账号绑定的 FileIngress 接收入站字节，渠道 sendFiles 提供出站扩展。默认附件会话仅允许读取本轮授权文件，原件保留期由已持久化的上传和任务结束时间决定。输入描述与结果引用复用 SQLite 的可选 JSON 字段，文件正文由文件存储管理。
 
 关闭时停止接收、等待在途回调、终止唯一恢复循环、释放交互和存储锁。平台重连由相应客户端处理；单渠道停止不重新创建其他渠道的核心。
 

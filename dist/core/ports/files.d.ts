@@ -76,5 +76,6 @@ export interface BackendFileSupport {
     readonly input: boolean;
     readonly output: boolean;
     readonly acceptedMediaTypes?: readonly string[];
+    readonly readOnDemand?: true;
 }
 export declare function sameFileRefs(left?: readonly FileRef[], right?: readonly FileRef[]): boolean;

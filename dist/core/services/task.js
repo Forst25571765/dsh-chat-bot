@@ -18,8 +18,9 @@ export class TaskService {
         const { auth, store, router } = this.options;
         auth.require(message, permission);
         const saved = store.getTask(task.requestId);
-        if (!saved || !auth.owns(saved, message, router.keyFor(message)))
+        if (!saved || !router.taskKeysFor(message).some(key => auth.owns(saved, message, key))) {
             throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。');
+        }
         return saved;
     }
     lookup(message, id, pinnedTaskId) {
@@ -37,8 +38,9 @@ export class TaskService {
                 throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。');
             return this.owned(message, task, permission);
         }
-        const tasks = store.tasksForRoute(router.keyFor(message)).filter(task => auth.owns(task, message, router.keyFor(message)));
-        const matches = id ? tasks.filter(task => task.requestId === id || task.requestId.endsWith(id)) : tasks;
+        const taskGroups = router.taskKeysFor(message).map(key => store.tasksForRoute(key).filter(task => auth.owns(task, message, key)));
+        const matches = id ? taskGroups.flat().filter(task => task.requestId === id || task.requestId.endsWith(id))
+            : taskGroups.flatMap(tasks => tasks.slice(0, 1)).sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0));
         if (!matches.length)
             throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。');
         if (id && matches.length > 1)
@@ -96,7 +98,7 @@ export class TaskService {
             const result = store.getOutbox(requestId + ':result');
             if (result && result.state !== 'ready')
                 return;
-            if (!auth.owns(previous, message, router.keyFor(message)))
+            if (!router.taskKeysFor(message).some(key => auth.owns(previous, message, key)))
                 return '原消息属于另一会话范围，请查询原任务或发送新的消息。';
             if (result)
                 return this.delivery.packet(result);

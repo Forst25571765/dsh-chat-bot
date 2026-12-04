@@ -6,6 +6,7 @@ import type { HostAccess } from './access.js';
 export interface HostEvent {
     readonly type: string;
     readonly seq: number;
+    readonly time?: number;
     readonly data: unknown;
 }
 export interface HostState {
@@ -99,6 +100,7 @@ export declare class DshHostGateway implements DshGateway {
         input: boolean;
         output: boolean;
         acceptedMediaTypes: readonly string[] | undefined;
+        readOnDemand: true | undefined;
     };
     private assertWorkspace;
     createSession(request: DshCreateSessionRequest, signal: AbortSignal): Promise<DshSession>;

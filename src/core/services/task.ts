@@ -18,7 +18,9 @@ export class TaskService {
     const { auth, store, router } = this.options
     auth.require(message, permission)
     const saved = store.getTask(task.requestId)
-    if (!saved || !auth.owns(saved, message, router.keyFor(message))) throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')
+    if (!saved || !router.taskKeysFor(message).some(key => auth.owns(saved, message, key))) {
+      throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')
+    }
     return saved
   }
 
@@ -38,8 +40,9 @@ export class TaskService {
       if (!task) throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')
       return this.owned(message, task, permission)
     }
-    const tasks = store.tasksForRoute(router.keyFor(message)).filter(task => auth.owns(task, message, router.keyFor(message)))
-    const matches = id ? tasks.filter(task => task.requestId === id || task.requestId.endsWith(id)) : tasks
+    const taskGroups = router.taskKeysFor(message).map(key => store.tasksForRoute(key).filter(task => auth.owns(task, message, key)))
+    const matches = id ? taskGroups.flat().filter(task => task.requestId === id || task.requestId.endsWith(id))
+      : taskGroups.flatMap(tasks => tasks.slice(0, 1)).sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0))
     if (!matches.length) throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')
     if (id && matches.length > 1) throw new BotError('TASK_AMBIGUOUS', '任务 ID 不唯一，请使用完整 ID。')
     return matches[0]!
@@ -93,7 +96,7 @@ export class TaskService {
       if (previous.message.senderId !== message.senderId || previous.message.text !== message.text || !sameFileRefs(previous.message.attachments, message.attachments)) return '消息标识与原任务不一致，已拒绝处理。'
       const result = store.getOutbox(requestId + ':result')
       if (result && result.state !== 'ready') return
-      if (!auth.owns(previous, message, router.keyFor(message))) return '原消息属于另一会话范围，请查询原任务或发送新的消息。'
+      if (!router.taskKeysFor(message).some(key => auth.owns(previous, message, key))) return '原消息属于另一会话范围，请查询原任务或发送新的消息。'
       if (result) return this.delivery.packet(result)
     }
     const timeout = AbortSignal.timeout(config.timeoutMs)

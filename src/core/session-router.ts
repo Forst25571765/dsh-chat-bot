@@ -33,6 +33,7 @@ export function routeKey(route: ConversationRoute): string {
     route.workspaceId, route.platform, route.botId, route.chatType,
     route.chatId, route.threadId ?? '', route.memberId ? 'per-user' : 'shared', route.memberId ?? '',
     ...(route.executionMode === 'restricted' ? ['restricted'] : []),
+    ...(route.attachmentReading ? ['attachment-read'] : []),
   ])
 }
 
@@ -51,18 +52,28 @@ export class SessionRouter {
   constructor(
     readonly policy: SessionPolicy,
     private readonly store: SessionRepository,
-    private readonly gateway: Pick<BackendGateway, 'createSession'>,
+    private readonly gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>,
   ) {}
 
   setModeResolver(resolve: (message: ChatMessage) => 'restricted' | 'operator'): void { this.modeFor = resolve }
 
   routeFor(message: ChatMessage): ConversationRoute {
+    return this.routeForScope(message, Boolean(message.attachments?.length && this.gateway.fileSupport?.readOnDemand))
+  }
+
+  private routeForScope(message: ChatMessage, attachmentReading: boolean): ConversationRoute {
     const route = routeFor(message, this.policy)
-    return this.modeFor?.(message) === 'restricted'
-      ? { ...route, executionMode: 'restricted', ...(message.chatType === 'group' ? { memberId: message.senderId } : {}) } : route
+    const restricted = this.modeFor?.(message) === 'restricted'
+    return { ...route, ...(restricted ? { executionMode: 'restricted' } : {}),
+      ...(attachmentReading ? { attachmentReading: true } : {}),
+      ...((restricted || attachmentReading) && message.chatType === 'group' ? { memberId: message.senderId } : {}) }
   }
 
   keyFor(message: ChatMessage): string { return routeKey(this.routeFor(message)) }
+
+  taskKeysFor(message: ChatMessage): readonly string[] {
+    return [routeKey(this.routeForScope(message, false)), routeKey(this.routeForScope(message, true))]
+  }
 
   getOrCreate(message: ChatMessage, signal: AbortSignal): Promise<BackendSession> {
     const route = this.routeFor(message)
