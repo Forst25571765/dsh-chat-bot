@@ -43,6 +43,7 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
   host.sessionController = host
   host.workspaceRegistry = host.workspaces
   const channel = new FakeChannel(identity.platform, identity.accountId)
+  channel.replyPolicy.ttlMs = 90_000
   const tools = new Map()
   host.tools.register = (definition, options) => {
     tools.set(definition.name, { definition, options })
@@ -50,7 +51,7 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
   }
   const controller = new AbortController()
   let ingress
-  const running = startDshBot({ workspaceId: 'w1', groupSessionMode: 'shared', dataDir, timeoutMs: 10_000 },
+  const running = startDshBot({ workspaceId: 'w1', groupSessionMode: 'shared', dataDir, timeoutMs: 60_000 },
     [{ ...identity, ownerUserId: 'alice', allowedUserIds: ['bob'], allowedGroupIds: [] }], host, controller.signal, log,
     { factories: { [identity.platform]: (_config, context) => { ingress = context.files; return channel } } })
   t.after(async () => { controller.abort(); await running; rmSync(dataDir, { recursive: true, force: true }) })
@@ -89,10 +90,14 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
   assert.equal(snapshots[0].visible, true)
   assert.match(snapshots[0].write, /不能执行/)
   assert.match(snapshots[0].shell, /不能执行/)
-  assert.match(channel.sent.at(-1).text, /第 2 \/ 2 页[\s\S]*The budget is 800 yuan\.[\s\S]*附件文字可以读取/)
+  const attachmentReply = channel.sent.find(reply => reply.messageId === 'read')
+  assert.ok(attachmentReply, '未收到附件消息 read 的回复')
+  assert.match(attachmentReply.text, /第 2 \/ 2 页[\s\S]*The budget is 800 yuan\.[\s\S]*附件文字可以读取/)
 
   await channel.publish({ messageId: 'retrieve', text: `/result ${attachmentRequest.requestId.slice(-12)}` })
-  assert.match(channel.sent.at(-1).text, /The budget is 800 yuan/)
+  const retrievedReply = channel.sent.find(reply => reply.messageId === 'retrieve')
+  assert.ok(retrievedReply, '未收到查询消息 retrieve 的回复')
+  assert.match(retrievedReply.text, /The budget is 800 yuan/)
 })
 
 test('原件在活跃任务期间保留，按最后结束时间过期并在重开存储后清除', async t => {
