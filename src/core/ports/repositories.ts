@@ -124,7 +124,7 @@ export interface BotRepository {
   getTask(id: string): TaskRecord | undefined
   saveTask(task: TaskRecord): void
   pendingTasksForSession(sessionId: string): TaskRecord[]
-  tasksForRoute(key: string): TaskRecord[]
+  tasksForRoute(key: string, recent?: { senderId: string; limit: number }): TaskRecord[]
   recoverableTasks(): TaskRecord[]
   getInteraction(id: string): InteractionRecord | undefined
   saveInteraction(value: InteractionRecord): void
@@ -158,4 +158,5 @@ export type MemoryRepository = Pick<BotRepository, 'getMemory' | 'memoriesForSco
 export type CommandRepository = Pick<BotRepository, 'getCommand' | 'saveCommand' | 'interruptedCommands' | 'getEvent' | 'admitEvent'>
 export type OutboxRepository = Pick<BotRepository, 'enqueueOutbox' | 'getOutbox' | 'outboxWithState' | 'hasPendingReplies' | 'setOutboxState' | 'claimOutbox'>
 export type BackendRepository = Pick<BotRepository, 'getBinding' | 'getTask' | 'saveTask' | 'pendingTasksForSession'>
+  & Partial<Pick<BotRepository, 'bindingForSession'>>
 export type InteractionRepository = Pick<BotRepository, 'getTask' | 'saveTask' | 'pendingTasksForSession' | 'getInteraction' | 'saveInteraction' | 'interactionsForTask'>

@@ -1,6 +1,7 @@
 import { BotError } from './errors.js';
 export const basicPermissions = Object.freeze(['help.read', 'chat.submit', 'session.reset', 'task.read', 'task.stop',
-    'interaction.answer', 'memory.read', 'memory.write', 'memory.delete']);
+    'interaction.answer', 'memory.read', 'memory.write', 'memory.delete',
+    'workspace.rename', 'workspace.summary', 'workspace.summary.native']);
 const ordinaryPermissions = new Set(['chat.submit', 'session.reset', 'task.read', 'memory.read', 'file.read', 'file.write']);
 const messageScope = (message) => JSON.stringify([message.platform, message.botId, message.chatType,
     message.chatId, message.threadId ?? '', message.senderId, message.messageId]);
@@ -71,8 +72,12 @@ export class AuthorizationService {
     }
     require(message, permission, source) {
         const actor = this.authorize(message, source);
-        if (permission === 'workspace.select' && (!actor.administrator || message.platform !== 'qq' || message.chatType !== 'direct')) {
-            throw new BotError('WORKSPACE_SCOPE', '请在 QQ 管理员私聊中查看或切换工作区。');
+        if (['workspace.select', 'workspace.rename', 'workspace.summary', 'workspace.summary.native'].includes(permission)
+            && (!actor.administrator || message.platform !== 'qq' || message.chatType !== 'direct')) {
+            throw new BotError('WORKSPACE_SCOPE', '请在 QQ 管理员私聊中使用工作区命令。');
+        }
+        if (permission === 'workspace.summary.native' && this.policy(message)?.ownerUserId !== message.senderId) {
+            throw new BotError('PERMISSION_DENIED', 'DSH 原生会话标题仅向 Bot 主人显示。');
         }
         const declared = this.commandScope?.command.permissions ?? [];
         const granted = this.policy(message).permissions ?? (actor.administrator

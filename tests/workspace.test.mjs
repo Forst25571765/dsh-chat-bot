@@ -8,16 +8,134 @@ import { readCoreBotConfig } from '../dist/runtime/config.js'
 import { requestIdFor } from '../dist/core/session-router.js'
 import { registerWorkspaceReader } from '../dist/host/read-workspace.js'
 
-function workspaceBot(t) {
+function workspaceBot(t, config = {}) {
   const host = new ControlledHost()
   const titles = { w1: 'default-workspace', w2: 'dsh-chat-bot', private: 'personal-project' }
+  const nativeSessions = []
+  const renames = []
+  host.workspaceController = { async rename({ workspaceId, title }) {
+    if (Object.entries(titles).some(([id, name]) => id !== workspaceId && name === title)) {
+      throw Object.assign(new Error(), { code: 'workspace/name-conflict' })
+    }
+    titles[workspaceId] = title
+    renames.push(workspaceId)
+    return { workspace: { workspaceId, title } }
+  } }
+  host.list = async () => ({ items: nativeSessions })
   host.workspaces.get = id => titles[id] ? { title: titles[id],
-    sessionIds: host.creates.filter(request => request.workspaceId === id).map(request => request.sessionId) } : undefined
-  const bot = setup(t, { workspaceIds: ['w2', 'missing'] }, host)
+    sessionIds: [...host.creates, ...nativeSessions].filter(request => request.workspaceId === id).map(request => request.sessionId) } : undefined
+  const bot = setup(t, { workspaceIds: ['w2', 'missing'], ...config }, host)
   let seq = 0
   const send = async (text, scope) => (await bot.deliver([message({ messageId: String(++seq), text, ...scope })]))[0]?.text
-  return { bot, host, send }
+  return { bot, host, send, titles, renames, nativeSessions }
 }
+
+test('/ws list 列出获准工作区，rename 修改当前宿主名称并保留原绑定', async t => {
+  const { send, host, bot, titles, renames } = workspaceBot(t)
+  assert.equal(await send('/ws list'), await send('/ws'))
+  assert.match(await send('/ws use w2'), /dsh-chat-bot/)
+  await send('项目原问题')
+  const session = host.prompts.at(-1).sessionId
+  const delivery = { messageId: 'rename-once' }
+  assert.match(await send('/ws rename QQ 联调', delivery), /QQ 联调/)
+  assert.equal(titles.w2, 'QQ 联调')
+  assert.match(await send('/ws list'), /当前工作区：QQ 联调/)
+  for (const invalid of ['/ws rename', '/ws rename 第一行\n第二行', '/ws summary 其他', '/ws list 其他']) {
+    assert.match(await send(invalid), /用法/)
+  }
+  assert.match(await send('/ws rename personal-project'), /已.*使用|已存在|重名/)
+  assert.equal(titles.w2, 'QQ 联调')
+  await send('/ws use w1')
+  bot.restart()
+  assert.equal(await send('/ws rename QQ 联调', delivery), undefined)
+  assert.deepEqual(renames, ['w2'])
+  assert.equal(titles.w1, 'default-workspace')
+  assert.match(await send('/ws use dsh-chat-bot'), /可用工作区/)
+  assert.match(await send('/ws use QQ 联调'), /已切换/)
+  await send('接着原问题')
+  assert.equal(host.prompts.at(-1).sessionId, session)
+  await send('/ws rename QQ  联调')
+  assert.match(await send('/ws list'), /QQ  联调 \(w2\)/)
+})
+
+test('summary 和 history 汇总所选工作区内本人的近期问答，并按身份显示 DSH 会话主题', async t => {
+  const { bot, host, send, nativeSessions } = workspaceBot(t, { adminUserIds: ['bob'] })
+  const bob = { chatId: 'bob', senderId: 'bob' }
+  await send('默认工作区私聊')
+  await send('群内讨论', { chatType: 'group', chatId: 'group' })
+  await send('/ws use w2')
+  assert.match(await send('/ws summary'), /暂无/)
+  await send('/ws use w2', bob)
+  await send('另一位管理员的问题', bob)
+  host.onTurn = async () => ({ text: '从 npm start 启动' })
+  await send('之前的会话问题')
+  await send('/new')
+  await send('项目如何运行')
+  const topic = (sessionId, title, workspaceId = 'w2', props = {}) =>
+    ({ workspaceId, sessionId, projections: { values: { title } }, updatedAt: 1, blank: false, ...props })
+  nativeSessions.push(topic('desktop', '桌面会话主题'), topic('elsewhere', '其他工作区主题', 'w1'),
+    topic('bot-session-foreign', '其他机器人私聊标题'), topic('empty', '空白会话标题', 'w2', { blank: true }),
+    topic('child', '子代理标题', 'w2', { origin: 'subagent' }))
+  bot.restart()
+  const prompts = host.prompts.length
+  const summary = await send('/ws summary', { messageId: 'summary-with-native' })
+  assert.match(summary, /dsh-chat-bot/)
+  assert.match(summary, /项目如何运行[\s\S]*从 npm start 启动[\s\S]*之前的会话问题/)
+  assert.match(summary, /桌面会话主题/)
+  assert.doesNotMatch(summary, /默认工作区私聊|群内讨论|另一位管理员的问题|其他工作区主题|其他机器人私聊标题|空白会话标题|子代理标题/)
+  assert.equal(await send('/ws history'), summary)
+  const bobSummary = await send('/ws history', bob)
+  assert.match(bobSummary, /另一位管理员的问题/)
+  assert.doesNotMatch(bobSummary, /桌面会话主题|项目如何运行/)
+  assert.equal(host.prompts.length, prompts)
+  bot.config.ownerUserId = 'bob'
+  bot.config.adminUserIds = ['alice']
+  const id = requestIdFor(message({ messageId: 'summary-with-native' }))
+  bot.store.setOutboxState(id, 'ready')
+  assert.equal(await bot.bot.delivery.canSend(bot.store.getOutbox(id), true), false)
+})
+
+test('工作区选择授权独立于改名和摘要，群聊不能读取私聊历史或改名', async t => {
+  const policy = { platform: 'qq', accountId: 'app', allowedUserIds: [], allowedGroupIds: ['group'], ownerUserId: 'alice',
+    permissions: ['workspace.select'] }
+  const { send, titles } = workspaceBot(t, { channels: [policy] })
+  assert.match(await send('/ws list'), /dsh-chat-bot/)
+  assert.match(await send('/ws rename 新项目'), /权限/)
+  assert.match(await send('/ws summary'), /权限/)
+  assert.equal(titles.w1, 'default-workspace')
+  const group = { chatType: 'group', chatId: 'group' }
+  assert.match(await send('/ws rename 不应生效', group), /私聊/)
+  assert.match(await send('/ws history', group), /私聊/)
+})
+
+test('长列表可以翻到所有已登记工作区，摘要只返回最近三条，即使 DSH 标题暂时不可用', async t => {
+  const { send, host, bot, titles, nativeSessions } = workspaceBot(t)
+  const ids = Array.from({ length: 15 }, (_, i) => 'project-' + i)
+  for (const id of ids) titles[id] = '工作区 ' + id
+  bot.config.workspaceIds = ids
+  const first = await send('/ws list')
+  assert.match(first, /\/ws list 2/)
+  const second = await send('/ws list 2')
+  for (const id of ids) assert.ok((first + '\n' + second).includes('(' + id + ')'))
+  assert.match(await send('/ws list 999'), /页/)
+  for (const question of ['应省略的记录', '第三近的问题', '第二近的问题', '最新的问题']) await send(question)
+  nativeSessions.push({ workspaceId: 'w1', sessionId: 'native' })
+  host.list = async () => { throw Error('unavailable') }
+  const summary = await send('/ws history')
+  assert.match(summary, /最新的问题[\s\S]*第二近的问题[\s\S]*第三近的问题/)
+  assert.doesNotMatch(summary, /应省略的记录/)
+  assert.match(summary, /暂时无法读取 DSH 会话标题/)
+})
+
+test('升级前只保存回复正文的已完成任务仍可出现在摘要中', async t => {
+  const { bot, send } = workspaceBot(t)
+  const scope = { messageId: 'older-task' }
+  await send('过去的提问', scope)
+  const task = bot.store.getTask(requestIdFor(message(scope)))
+  bot.store.saveTask({ ...task, outcome: undefined, reply: { state: 'sent', text: '过去的回答' } })
+  bot.restart()
+  assert.match(await send('/ws summary'), /过去的提问[\s\S]*过去的回答/)
+})
 
 test('私聊只列出可用工作区，切换后使用所选项目并在重启后续接会话', async t => {
   const { bot, host, send } = workspaceBot(t)

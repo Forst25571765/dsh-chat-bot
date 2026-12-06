@@ -125,7 +125,7 @@ export class BotApplication {
         },
         help: () => commands.help((_required, candidate) => auth.commandAllowed(message, candidate)),
       })
-      permissions = command.permissions ?? []
+      permissions = [...command.permissions ?? [], ...(typeof result === 'string' ? [] : result.permissions ?? [])]
     } catch (error) {
       result = error instanceof BotError && error.code === 'USAGE' && command
         ? `用法：${commands.render(command.id)}${command.usage ? ' ' + command.usage : ''}\n${publicError(error)}` : publicError(error)

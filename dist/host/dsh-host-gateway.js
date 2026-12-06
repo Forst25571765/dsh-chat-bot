@@ -1,6 +1,6 @@
 import { BotError } from '../core/errors.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { routeKey } from '../core/session-router.js';
+import { botSessionPrefix, routeKey } from '../core/session-router.js';
 import { sameFileRefs } from '../core/ports/files.js';
 export function object(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -39,6 +39,40 @@ export class DshHostGateway {
         const workspace = this.workspaces.get(id);
         return workspace && (workspace.title || id);
     }
+    async renameWorkspace(id, title, signal) {
+        signal.throwIfAborted();
+        this.assertWorkspace(id);
+        const host = this.integration?.host;
+        const controller = host?.get ? host.get('workspaceController') : host?.workspaceController;
+        if (!controller)
+            throw new BotError('WORKSPACE_UNAVAILABLE', '当前 DSH 宿主未提供工作区改名功能。');
+        try {
+            const result = await controller.rename({ workspaceId: id, title });
+            return result.workspace.title;
+        }
+        catch (error) {
+            if (object(error).code === 'workspace/name-conflict')
+                throw new BotError('WORKSPACE_CONFLICT', '该工作区名称已被使用，请换一个名称。');
+            if (object(error).code === 'workspace/not-found')
+                throw new BotError('WORKSPACE_MISSING', '当前工作区已从 DSH 移除。');
+            throw error;
+        }
+    }
+    async workspaceTopics(id, limit, signal) {
+        signal.throwIfAborted();
+        if (!this.controller.list || !this.store.bindingForSession)
+            throw new BotError('WORKSPACE_UNAVAILABLE', '当前宿主无法查询 DSH 会话标题。');
+        if (this.assertWorkspace(id).sessionIds.every(sessionId => sessionId.startsWith(botSessionPrefix)))
+            return [];
+        const { items } = await this.controller.list({}, signal);
+        const members = new Set(this.assertWorkspace(id).sessionIds);
+        return items.filter(item => members.has(item.sessionId) && !item.blank && !item.parentSessionId && item.origin !== 'subagent'
+            && !item.sessionId.startsWith(botSessionPrefix) && !this.store.bindingForSession?.(item.sessionId))
+            .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit).map(item => {
+            const title = item.projections?.values.title;
+            return typeof title === 'string' && title.trim() ? title : '未命名会话';
+        });
+    }
     get fileSupport() {
         return { input: Boolean(this.files?.prepareInputs), output: Boolean(this.files?.collectOutputs),
             acceptedMediaTypes: this.files?.acceptedMediaTypes, readOnDemand: this.files?.readOnDemand };
@@ -50,6 +84,7 @@ export class DshHostGateway {
         if (sessionId && !workspace.sessionIds.includes(sessionId)) {
             throw new BotError('SESSION_MISSING', '原会话已不存在或工作区归属发生变化，请在 DSH 中核对会话。');
         }
+        return workspace;
     }
     async createSession(request, signal) {
         signal.throwIfAborted();

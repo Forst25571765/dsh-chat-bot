@@ -1,6 +1,6 @@
 import { BotError } from '../core/errors.js'
 import { setTimeout as delay } from 'node:timers/promises'
-import { routeKey } from '../core/session-router.js'
+import { botSessionPrefix, routeKey } from '../core/session-router.js'
 import type { BackendRepository, TaskRecord } from '../core/ports/repositories.js'
 import type {
   DshCreateSessionRequest, DshGateway, DshInteractionResponse, DshSession, DshSubmitTaskRequest,
@@ -28,6 +28,11 @@ export interface HostState {
 
 /** 0.2.2-rc.5 中实际使用的宿主服务切面；不加载另一份宿主或模型 SDK。 */
 export interface HostSessionController {
+  list?(request: Record<string, never>, signal: AbortSignal): Promise<{ readonly items: readonly {
+    readonly sessionId: string; readonly updatedAt: number; readonly blank: boolean
+    readonly parentSessionId?: string; readonly origin?: string
+    readonly projections?: { readonly values: Readonly<Record<string, unknown>> }
+  }[] }>
   create(request: { workspaceId: string; sessionId?: string; agentPreset?: string }): Promise<{
     sessionId: string; agentPreset?: string
   }>
@@ -49,6 +54,10 @@ export interface HostSessionController {
 
 export interface HostWorkspaceRegistry {
   get(workspaceId: string): { readonly sessionIds: readonly string[]; readonly title?: string; readonly path?: string } | undefined
+}
+
+export interface HostWorkspaceController {
+  rename(request: { workspaceId: string; title: string }): Promise<{ workspace: { workspaceId: string; title: string } }>
 }
 
 export function object(value: unknown): Record<string, unknown> {
@@ -88,17 +97,48 @@ export class DshHostGateway implements DshGateway {
     return workspace && (workspace.title || id)
   }
 
+  async renameWorkspace(id: string, title: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted()
+    this.assertWorkspace(id)
+    const host = this.integration?.host
+    const controller = host?.get ? host.get('workspaceController') as HostWorkspaceController | undefined : host?.workspaceController
+    if (!controller) throw new BotError('WORKSPACE_UNAVAILABLE', '当前 DSH 宿主未提供工作区改名功能。')
+    try {
+      const result = await controller.rename({ workspaceId: id, title })
+      return result.workspace.title
+    } catch (error) {
+      if (object(error).code === 'workspace/name-conflict') throw new BotError('WORKSPACE_CONFLICT', '该工作区名称已被使用，请换一个名称。')
+      if (object(error).code === 'workspace/not-found') throw new BotError('WORKSPACE_MISSING', '当前工作区已从 DSH 移除。')
+      throw error
+    }
+  }
+
+  async workspaceTopics(id: string, limit: number, signal: AbortSignal): Promise<readonly string[]> {
+    signal.throwIfAborted()
+    if (!this.controller.list || !this.store.bindingForSession) throw new BotError('WORKSPACE_UNAVAILABLE', '当前宿主无法查询 DSH 会话标题。')
+    if (this.assertWorkspace(id).sessionIds.every(sessionId => sessionId.startsWith(botSessionPrefix))) return []
+    const { items } = await this.controller.list({}, signal)
+    const members = new Set(this.assertWorkspace(id).sessionIds)
+    return items.filter(item => members.has(item.sessionId) && !item.blank && !item.parentSessionId && item.origin !== 'subagent'
+      && !item.sessionId.startsWith(botSessionPrefix) && !this.store.bindingForSession?.(item.sessionId))
+      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit).map(item => {
+        const title = item.projections?.values.title
+        return typeof title === 'string' && title.trim() ? title : '未命名会话'
+      })
+  }
+
   get fileSupport() {
     return { input: Boolean(this.files?.prepareInputs), output: Boolean(this.files?.collectOutputs),
       acceptedMediaTypes: this.files?.acceptedMediaTypes, readOnDemand: this.files?.readOnDemand }
   }
 
-  private assertWorkspace(workspaceId: string, sessionId?: string): void {
+  private assertWorkspace(workspaceId: string, sessionId?: string) {
     const workspace = this.workspaces.get(workspaceId)
     if (!workspace) throw new BotError('WORKSPACE_MISSING', '配置的 DSH 工作区不存在，请管理员检查配置。')
     if (sessionId && !workspace.sessionIds.includes(sessionId)) {
       throw new BotError('SESSION_MISSING', '原会话已不存在或工作区归属发生变化，请在 DSH 中核对会话。')
     }
+    return workspace
   }
 
   async createSession(request: DshCreateSessionRequest, signal: AbortSignal): Promise<DshSession> {

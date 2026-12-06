@@ -15,6 +15,8 @@ export interface ChatMessage {
 export interface ReplyContent {
     readonly text: string;
     readonly files?: readonly FileRef[];
+    /** 附加到命令回执的权限，首次发送和恢复投递都会复查。 */
+    readonly permissions?: readonly string[];
 }
 export interface Delivery {
     readonly message: ChatMessage;

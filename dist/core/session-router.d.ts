@@ -2,6 +2,7 @@ import type { ChatMessage, ChannelAccessPolicy } from './contracts.js';
 import type { BackendGateway, ConversationRoute, BackendSession } from './ports/backend.js';
 import type { SessionRepository } from './ports/repositories.js';
 export type GroupSessionMode = 'shared' | 'per-user';
+export declare const botSessionPrefix = "bot-session-";
 export interface SessionPolicy {
     readonly workspaceId: string;
     readonly workspaceIds?: readonly string[];

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { KeyedQueue } from './queue.js';
 import { BotError } from './errors.js';
+export const botSessionPrefix = 'bot-session-';
 /** 会话策略的唯一执行位置：私聊按聊天绑定，群聊按配置共享或按成员隔离。 */
 export function routeFor(message, policy) {
     const mode = policy.channels?.find(value => value.platform === message.platform && value.accountId === message.botId)?.groupSessionMode ?? policy.groupSessionMode;
@@ -111,7 +112,7 @@ export class SessionRouter {
                 binding = {
                     key, state: 'creating',
                     generation: binding?.generation ?? 1,
-                    session: { route, sessionId: 'bot-session-' + randomUUID(), presetId: this.policy.presetId },
+                    session: { route, sessionId: botSessionPrefix + randomUUID(), presetId: this.policy.presetId },
                 };
                 // 先记录期望 ID，进程在宿主创建后退出也能核对同一创建意图。
                 this.store.saveBinding(binding);

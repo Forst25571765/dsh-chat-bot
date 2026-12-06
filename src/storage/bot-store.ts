@@ -170,9 +170,13 @@ export class BotStore implements BotRepository {
       .map(row => JSON.parse(String(row.data)) as TaskRecord)
   }
 
-  tasksForRoute(key: string): TaskRecord[] {
-    return this.db.prepare("SELECT data FROM requests WHERE json_extract(data, '$.routeKey') = ? ORDER BY rowid DESC")
-      .all(key).map(row => JSON.parse(String(row.data)) as TaskRecord)
+  tasksForRoute(key: string, recent?: { senderId: string; limit: number }): TaskRecord[] {
+    const query = "SELECT data FROM requests WHERE json_extract(data, '$.routeKey') = ?"
+    const rows = recent
+      ? this.db.prepare(query + " AND json_extract(data, '$.message.senderId') = ? ORDER BY rowid DESC LIMIT ?")
+        .all(key, recent.senderId, recent.limit)
+      : this.db.prepare(query + ' ORDER BY rowid DESC').all(key)
+    return rows.map(row => JSON.parse(String(row.data)) as TaskRecord)
   }
 
   recoverableTasks(): TaskRecord[] {

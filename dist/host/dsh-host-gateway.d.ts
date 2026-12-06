@@ -22,6 +22,18 @@ export interface HostState {
 }
 /** 0.2.2-rc.5 中实际使用的宿主服务切面；不加载另一份宿主或模型 SDK。 */
 export interface HostSessionController {
+    list?(request: Record<string, never>, signal: AbortSignal): Promise<{
+        readonly items: readonly {
+            readonly sessionId: string;
+            readonly updatedAt: number;
+            readonly blank: boolean;
+            readonly parentSessionId?: string;
+            readonly origin?: string;
+            readonly projections?: {
+                readonly values: Readonly<Record<string, unknown>>;
+            };
+        }[];
+    }>;
     create(request: {
         workspaceId: string;
         sessionId?: string;
@@ -86,6 +98,17 @@ export interface HostWorkspaceRegistry {
         readonly path?: string;
     } | undefined;
 }
+export interface HostWorkspaceController {
+    rename(request: {
+        workspaceId: string;
+        title: string;
+    }): Promise<{
+        workspace: {
+            workspaceId: string;
+            title: string;
+        };
+    }>;
+}
 export declare function object(value: unknown): Record<string, unknown>;
 export declare class DshHostGateway implements DshGateway {
     private readonly controller;
@@ -99,6 +122,8 @@ export declare class DshHostGateway implements DshGateway {
         readonly access?: HostAccess;
     } | undefined, files?: DshFileBridge | undefined);
     workspaceTitle(id: string): string | undefined;
+    renameWorkspace(id: string, title: string, signal: AbortSignal): Promise<string>;
+    workspaceTopics(id: string, limit: number, signal: AbortSignal): Promise<readonly string[]>;
     get fileSupport(): {
         input: boolean;
         output: boolean;

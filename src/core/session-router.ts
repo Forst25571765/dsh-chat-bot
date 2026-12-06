@@ -6,6 +6,7 @@ import type { BackendGateway, ConversationRoute, BackendSession } from './ports/
 import type { SessionRepository } from './ports/repositories.js'
 
 export type GroupSessionMode = 'shared' | 'per-user'
+export const botSessionPrefix = 'bot-session-'
 
 export interface SessionPolicy {
   readonly workspaceId: string
@@ -134,7 +135,7 @@ export class SessionRouter {
         binding = {
           key, state: 'creating',
           generation: binding?.generation ?? 1,
-          session: { route, sessionId: 'bot-session-' + randomUUID(), presetId: this.policy.presetId },
+          session: { route, sessionId: botSessionPrefix + randomUUID(), presetId: this.policy.presetId },
         }
         // 先记录期望 ID，进程在宿主创建后退出也能核对同一创建意图。
         this.store.saveBinding(binding)

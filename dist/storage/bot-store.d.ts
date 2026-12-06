@@ -20,7 +20,10 @@ export declare class BotStore implements BotRepository {
     getTask(requestId: string): TaskRecord | undefined;
     saveTask(record: TaskRecord): void;
     pendingTasksForSession(sessionId: string): TaskRecord[];
-    tasksForRoute(key: string): TaskRecord[];
+    tasksForRoute(key: string, recent?: {
+        senderId: string;
+        limit: number;
+    }): TaskRecord[];
     recoverableTasks(): TaskRecord[];
     attachmentUses(fileId?: string): ReadonlyMap<string, AttachmentUse>;
     getInteraction(id: string): InteractionRecord | undefined;

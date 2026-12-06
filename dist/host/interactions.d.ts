@@ -1,5 +1,6 @@
 import type { InteractionRepository, InteractionRecord, TaskRecord } from '../core/ports/repositories.js';
 import type { DshInteractionResponse } from './dsh-gateway.js';
+import { type HostWorkspaceController } from './dsh-host-gateway.js';
 import type { HostScopedTools } from './access.js';
 import type { AttachmentToolRegistry } from './read-attachment.js';
 export interface HostAgent {
@@ -23,6 +24,8 @@ interface HostQuestionWaiter {
     attachWait(agent: HostAgent, callId: string, signal: AbortSignal): AsyncIterable<unknown>;
 }
 export interface HostControlContext {
+    get?(name: string): unknown;
+    readonly workspaceController?: HostWorkspaceController;
     readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<AttachmentToolRegistry>;
     readonly agents: {
         get(id: string): HostAgent | undefined;

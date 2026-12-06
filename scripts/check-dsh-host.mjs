@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -393,19 +393,41 @@ try {
     const file = await fileIngress.receive(message, { name: 'memo.txt', mediaType: 'application/octet-stream', sourceId: 'memo' },
       (async function* () { yield Buffer.from(nativeReadMarker) })(), attachmentLifetime.signal)
     nativeReadFileId = file.id
-    const projectReplies = []
-    for (const [messageId, text] of [['select-project', '/ws use course-project'], ['read-project', 'native-read-project']]) {
-      await receiveProjectMessage({ message: { ...message, platform: 'qq', messageId, text }, reply: async value => projectReplies.push(value) })
+    const qqSend = async (messageId, text) => {
+      let reply
+      await receiveProjectMessage({ message: { ...message, platform: 'qq', messageId, text }, reply: async value => { reply = value } })
+      return reply
     }
-    assert.match(projectReplies[0], /已切换.*course-project/)
-    assert.match(projectReplies[1], /project-file-only-marker/)
+    assert.match(await qqSend('list-projects', '/ws list'), /course-project/)
+    assert.match(await qqSend('select-project', '/ws use course-project'), /已切换.*course-project/)
+    assert.match(await qqSend('read-project', 'native-read-project'), /project-file-only-marker/)
+    assert.match(await qqSend('conflict-project', '/ws rename ' + workspace.title), /已被使用/)
+    assert.match(await qqSend('rename-project', '/ws rename QQ 联调项目'), /QQ 联调项目/)
+    const renamed = ctx.workspaceRegistry.get(project.id)
+    assert.equal(renamed.title, 'QQ 联调项目')
+    assert.equal(renamed.path, realpathSync(projectDir))
+    const native = await ctx.sessionController.create({ workspaceId: project.id, agentPreset: 'minimal' })
+    const { sessionId } = native
+    const signal = AbortSignal.timeout(10_000)
+    await ctx.sessionController.selectModel({ sessionId, provider: 'local-smoke', model: 'local' })
+    await ctx.sessionController.prompt({ sessionId, requestId: 'desktop-question', mode: 'queue',
+      content: [{ type: 'text', text: 'desktop-question' }] }, signal)
+    assert.equal((await ctx.sessionController.wait({ sessionId, timeoutMs: 9_000 }, signal)).reason, 'idle')
+    await ctx.sessionController.rename({ sessionId, title: '桌面原生会话' })
+    const summary = await qqSend('project-summary', '/ws summary')
+    assert.match(summary, /QQ 联调项目/)
+    assert.match(summary, /project-file-only-marker/)
+    assert.match(summary, /桌面原生会话/)
+    assert.equal(await qqSend('history-alias', '/ws history'), summary)
+    await qqSend('go-default', '/ws use ' + workspace.id)
+    assert.match(await qqSend('use-new-name', '/ws use QQ 联调项目'), /已切换/)
     const previousCalls = operationCalls
     await receiveAttachmentMessage({ message: { ...message, attachments: [file] }, reply: async text => attachmentReplies.push(text) })
     assert.match(attachmentReplies[0], new RegExp(nativeReadMarker))
     assert.equal(operationCalls, previousCalls)
   } finally { attachmentLifetime.abort(); await reading }
 
-  console.log('DSH 0.2.2-rc.5 宿主检查通过：命令开放、权限隔离、重启恢复、管理员审批、文字、输入、记忆、附件按需读取及只读守卫正常。')
+  console.log('DSH 0.2.2-rc.5 宿主检查通过：命令开放、权限隔离、重启恢复、管理员审批、文字、输入、记忆、附件按需读取、只读守卫，以及 QQ 工作区改名和历史摘要正常。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1

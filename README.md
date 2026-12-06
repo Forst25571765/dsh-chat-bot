@@ -180,7 +180,16 @@ const ping: CommandDefinition<CommandContext> = {
 
 ### 会话与任务命令
 
-QQ 主人或 Bot 管理员可以在私聊发送 `/ws`，查看当前工作区和部署允许访问的已登记工作区。用 `/ws use dsh-chat-bot` 按名称切换，遇到重名时使用列表中的完整 ID。默认工作区来自 `CHAT_BOT_WORKSPACE_ID`，可在本机 `.env` 的 `CHAT_BOT_WORKSPACE_IDS` 中追加其他已登记的 ID，使用逗号分隔。宿主启动时读取配置。
+QQ 主人或 Bot 管理员可以在机器人私聊中使用以下工作区命令。
+
+| 命令 | 在 QQ 中的效果 |
+| --- | --- |
+| `/ws list` 或 `/ws` | 显示当前工作区和所有已获准切换的工作区名称、ID。超过 10 个时可发 `/ws list 2` 翻页。 |
+| `/ws use dsh-chat-bot` | 切换到同名工作区，也可使用列表中的完整 ID。 |
+| `/ws rename QQ 联调` | 将当前工作区在 DSH 中的显示名称改为「QQ 联调」。原 ID、项目路径和已有会话继续有效。 |
+| `/ws summary` 或 `/ws history` | 显示当前工作区内本人最近 3 条 QQ 私聊问题及回答摘录或状态，包含 `/new` 前的记录。Bot 主人还可看到该工作区最近 3 个 DSH 原生主会话的标题。摘要直接读取已有记录。 |
+
+默认工作区来自 `CHAT_BOT_WORKSPACE_ID`，可在本机 `.env` 的 `CHAT_BOT_WORKSPACE_IDS` 中追加其他已登记的 ID，使用逗号分隔。宿主启动时读取配置。配置了渠道 `permissions` 上限时，这组命令需要 `workspace.select`，改名另需 `workspace.rename`，摘要另需 `workspace.summary` 和 `task.read`，主人查看原生会话标题还需 `workspace.summary.native`。
 
 选择按 QQ 账号、私聊及发送者保存，重启后仍然有效。每个工作区保留独立的会话、记忆和文件范围。额外工作区的项目问答只开放 `read_workspace_file`，可读取 README、package.json 等工作区内的可见文本文件。群聊继续使用默认工作区。`/new` 会在当前工作区开启新会话。
 

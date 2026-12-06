@@ -3,7 +3,7 @@ import { BotError } from '../core/errors.js'
 import type { InteractionRepository, InputQuestion, InteractionRecord, TaskRecord } from '../core/ports/repositories.js'
 import { inputUnavailableText } from '../core/services/interaction.js'
 import type { DshInteractionResponse } from './dsh-gateway.js'
-import { object, type HostEvent } from './dsh-host-gateway.js'
+import { object, type HostEvent, type HostWorkspaceController } from './dsh-host-gateway.js'
 import type { HostScopedTools } from './access.js'
 import type { AttachmentToolRegistry } from './read-attachment.js'
 
@@ -24,6 +24,8 @@ interface HostQuestionWaiter {
 }
 
 export interface HostControlContext {
+  get?(name: string): unknown
+  readonly workspaceController?: HostWorkspaceController
   readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<AttachmentToolRegistry>
   readonly agents: {
     get(id: string): HostAgent | undefined

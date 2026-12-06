@@ -171,9 +171,13 @@ export class BotStore {
         return this.db.prepare("SELECT data FROM requests WHERE session_id = ? AND json_extract(data, '$.phase') != 'finished'").all(sessionId)
             .map(row => JSON.parse(String(row.data)));
     }
-    tasksForRoute(key) {
-        return this.db.prepare("SELECT data FROM requests WHERE json_extract(data, '$.routeKey') = ? ORDER BY rowid DESC")
-            .all(key).map(row => JSON.parse(String(row.data)));
+    tasksForRoute(key, recent) {
+        const query = "SELECT data FROM requests WHERE json_extract(data, '$.routeKey') = ?";
+        const rows = recent
+            ? this.db.prepare(query + " AND json_extract(data, '$.message.senderId') = ? ORDER BY rowid DESC LIMIT ?")
+                .all(key, recent.senderId, recent.limit)
+            : this.db.prepare(query + ' ORDER BY rowid DESC').all(key);
+        return rows.map(row => JSON.parse(String(row.data)));
     }
     recoverableTasks() {
         return this.db.prepare(`SELECT data FROM requests WHERE json_extract(data, '$.phase') != 'finished'

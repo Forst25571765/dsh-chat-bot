@@ -108,6 +108,10 @@ export type TaskSnapshot = {
 export interface BackendGateway {
     /** 只查询部署允许的具体 ID，未登记时返回 undefined。 */
     workspaceTitle?(id: string): string | undefined;
+    /** 更新宿主登记的显示名称，返回宿主实际保存的名称。 */
+    renameWorkspace?(id: string, title: string, signal: AbortSignal): Promise<string>;
+    /** 只返回本工作区中非机器人会话的近期标题，按最近活动排序。 */
+    workspaceTopics?(id: string, limit: number, signal: AbortSignal): Promise<readonly string[]>;
     /** 省略表示不支持文件，调用方必须明确拒绝附件而非只提交正文。 */
     readonly fileSupport?: BackendFileSupport;
     createSession(request: CreateSessionRequest, signal: AbortSignal): Promise<BackendSession>;
