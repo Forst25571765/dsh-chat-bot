@@ -69,6 +69,9 @@ export class AuthorizationService {
 
   require(message: ChatMessage, permission: string, source?: ChannelIdentity): AuthorizedContext {
     const actor = this.authorize(message, source)
+    if (permission === 'workspace.select' && (!actor.administrator || message.platform !== 'qq' || message.chatType !== 'direct')) {
+      throw new BotError('WORKSPACE_SCOPE', '请在 QQ 管理员私聊中查看或切换工作区。')
+    }
     const declared = this.commandScope?.command.permissions ?? []
     const granted = this.policy(message)!.permissions ?? (actor.administrator
       ? [...basicPermissions, 'file.read', 'file.write', 'file.send', 'file.delete', ...declared] : [...ordinaryPermissions, ...declared])

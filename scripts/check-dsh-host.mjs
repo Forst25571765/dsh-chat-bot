@@ -79,16 +79,21 @@ class Adapter extends LlmAdapter {
         visible: ctx.tools.get('bot_smoke_operation', agent) !== undefined })
       text = result.results[0].result.isError ? 'operation-denied' : 'operation-allowed'
     }
-    if (input === 'native-read-attachment') {
+    if (input === 'native-read-attachment' || input === 'native-read-project') {
       const agent = ctx.agents.requireInitiator()
       const tools = agent.ctx.get('tools')
-      assert.ok(contains(options, nativeReadFileId))
-      assert.ok(!contains(options, nativeReadMarker))
+      const attachment = input === 'native-read-attachment'
+      const tool = attachment ? 'read_attachment' : 'read_workspace_file'
+      const args = attachment ? { fileId: nativeReadFileId } : { path: 'README.md' }
+      if (attachment) {
+        assert.ok(contains(options, nativeReadFileId))
+        assert.ok(!contains(options, nativeReadMarker))
+      }
       const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
       try {
-        assert.deepEqual(tools.schemas(agent, toolSet).map(schema => schema.name), ['read_attachment'])
+        assert.deepEqual(tools.schemas(agent, toolSet).map(schema => schema.name), [tool])
         const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
-          { type: 'tool-call', id: 'native-read', name: 'read_attachment', arguments: JSON.stringify({ fileId: nativeReadFileId }) },
+          { type: 'tool-call', id: 'native-read', name: tool, arguments: JSON.stringify(args) },
           { type: 'tool-call', id: 'native-denied', name: 'bot_smoke_operation', arguments: '{}' },
         ] })
         const [read, denied] = result.results
@@ -362,25 +367,38 @@ try {
   assert.equal(wxListening, false)
 
   const attachmentLifetime = new AbortController()
-  let receiveAttachmentMessage, fileIngress
+  let receiveAttachmentMessage, receiveProjectMessage, fileIngress
   const attachmentReplies = []
-  const reading = startDshBot({ ...settings, id: 'native-read-attachment', dataDir: join(dir, 'attachment-bot') },
-    [{ platform: 'weixin', accountId: 'native-reader', ownerUserId: 'alice', allowedUserIds: [], allowedGroupIds: [] }],
-    ctx, attachmentLifetime.signal, console, { factories: { weixin(_deployment, { files }) {
-      fileIngress = files
-      return { async listen(receive, signal, ready) {
-        receiveAttachmentMessage = receive
-        ready?.()
-        if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
-      } }
-    } } })
+  const projectDir = join(dir, 'course-project')
+  mkdirSync(projectDir)
+  writeFileSync(join(projectDir, 'README.md'), 'project-file-only-marker')
+  const project = await ctx.workspaceRegistry.create(projectDir)
+  function nativeChannel(connect) {
+    return { async listen(receive, signal, ready) {
+      connect(receive)
+      ready?.()
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    } }
+  }
+  const reading = startDshBot({ ...settings, id: 'native-read-attachment', workspaceIds: [project.id], dataDir: join(dir, 'attachment-bot') },
+    ['weixin', 'qq'].map(platform => ({ platform, accountId: 'native-reader', ownerUserId: 'alice', allowedUserIds: [], allowedGroupIds: [] })),
+    ctx, attachmentLifetime.signal, console, { factories: {
+      weixin(_deployment, { files }) { fileIngress = files; return nativeChannel(receive => { receiveAttachmentMessage = receive }) },
+      qq() { return nativeChannel(receive => { receiveProjectMessage = receive }) },
+    } })
   try {
-    await waitFor(() => receiveAttachmentMessage)
+    await waitFor(() => receiveAttachmentMessage && receiveProjectMessage)
     const message = { platform: 'weixin', botId: 'native-reader', chatType: 'direct', chatId: 'alice', senderId: 'alice',
       messageId: 'read-text', text: 'native-read-attachment' }
     const file = await fileIngress.receive(message, { name: 'memo.txt', mediaType: 'application/octet-stream', sourceId: 'memo' },
       (async function* () { yield Buffer.from(nativeReadMarker) })(), attachmentLifetime.signal)
     nativeReadFileId = file.id
+    const projectReplies = []
+    for (const [messageId, text] of [['select-project', '/ws use course-project'], ['read-project', 'native-read-project']]) {
+      await receiveProjectMessage({ message: { ...message, platform: 'qq', messageId, text }, reply: async value => projectReplies.push(value) })
+    }
+    assert.match(projectReplies[0], /已切换.*course-project/)
+    assert.match(projectReplies[1], /project-file-only-marker/)
     const previousCalls = operationCalls
     await receiveAttachmentMessage({ message: { ...message, attachments: [file] }, reply: async text => attachmentReplies.push(text) })
     assert.match(attachmentReplies[0], new RegExp(nativeReadMarker))

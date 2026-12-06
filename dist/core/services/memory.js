@@ -13,7 +13,7 @@ export class MemoryService {
     scope(message, target, write = false) {
         const { auth, config } = this.options;
         const actor = auth.authorize(message);
-        const base = [auth.botId, config.workspaceId];
+        const base = [auth.botId, this.options.router.workspaceFor(message)];
         if (target === 'personal') {
             if (message.chatType !== 'direct')
                 throw new BotError('MEMORY_SCOPE', '个人记忆只能在本人的私聊中访问。');

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { KeyedQueue } from './queue.js';
+import { BotError } from './errors.js';
 /** 会话策略的唯一执行位置：私聊按聊天绑定，群聊按配置共享或按成员隔离。 */
 export function routeFor(message, policy) {
     const mode = policy.channels?.find(value => value.platform === message.platform && value.accountId === message.botId)?.groupSessionMode ?? policy.groupSessionMode;
@@ -19,6 +20,7 @@ export function routeKey(route) {
         route.workspaceId, route.platform, route.botId, route.chatType,
         route.chatId, route.threadId ?? '', route.memberId ? 'per-user' : 'shared', route.memberId ?? '',
         ...(route.executionMode === 'restricted' ? ['restricted'] : []),
+        ...(route.workspaceReading ? ['workspace-read'] : []),
         ...(route.attachmentReading ? ['attachment-read'] : []),
     ]);
 }
@@ -41,13 +43,55 @@ export class SessionRouter {
         this.gateway = gateway;
     }
     setModeResolver(resolve) { this.modeFor = resolve; }
+    selectionKey(message) {
+        if (message.platform === 'qq' && message.chatType === 'direct' && this.modeFor?.(message) === 'operator') {
+            return JSON.stringify([message.platform, message.botId, message.chatId, message.senderId]);
+        }
+    }
+    currentWorkspace(message) {
+        const key = this.selectionKey(message);
+        const saved = key && this.store.getWorkspaceSelection?.(key);
+        return saved && this.policy.workspaceIds?.includes(saved) ? saved : this.policy.workspaceId;
+    }
+    workspaceFor(message) {
+        const event = this.store.getEvent?.(requestIdFor(message));
+        if (!event)
+            return this.currentWorkspace(message);
+        const pinned = event.workspaceId;
+        return pinned && this.selectionKey(message) && this.policy.workspaceIds?.includes(pinned) ? pinned : this.policy.workspaceId;
+    }
+    availableWorkspaces() {
+        const ids = new Set([this.policy.workspaceId, ...this.policy.workspaceIds ?? []]);
+        return [...ids].flatMap(id => {
+            const title = this.gateway.workspaceTitle ? this.gateway.workspaceTitle(id) : id === this.policy.workspaceId ? id : undefined;
+            return title ? [{ id, title }] : [];
+        });
+    }
+    selectWorkspace(message, name) {
+        const key = this.selectionKey(message);
+        if (!key || !this.store.setWorkspaceSelection)
+            throw new BotError('WORKSPACE_SCOPE', '当前聊天无法切换工作区。');
+        const available = this.availableWorkspaces();
+        const exact = available.find(item => item.id === name);
+        const matches = exact ? [exact] : available.filter(item => item.title === name);
+        if (matches.length !== 1)
+            throw new BotError('WORKSPACE_SELECTION', '请从可用工作区中选择。名称相同时请使用工作区 ID。');
+        const selected = matches[0];
+        this.store.setWorkspaceSelection(key, selected.id);
+        return selected.title;
+    }
+    queueKeyFor(message) {
+        return this.selectionKey(message) ?? this.keyFor(message);
+    }
     routeFor(message) {
         return this.routeForScope(message, Boolean(message.attachments?.length && this.gateway.fileSupport?.readOnDemand));
     }
     routeForScope(message, attachmentReading) {
         const route = routeFor(message, this.policy);
+        const workspaceId = this.workspaceFor(message);
         const restricted = this.modeFor?.(message) === 'restricted';
-        return { ...route, ...(restricted ? { executionMode: 'restricted' } : {}),
+        return { ...route, workspaceId, ...(workspaceId !== this.policy.workspaceId ? { workspaceReading: true } : {}),
+            ...(restricted ? { executionMode: 'restricted' } : {}),
             ...(attachmentReading ? { attachmentReading: true } : {}),
             ...((restricted || attachmentReading) && message.chatType === 'group' ? { memberId: message.senderId } : {}) };
     }

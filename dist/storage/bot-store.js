@@ -67,6 +67,7 @@ export class BotStore {
             this.db.exec(`
         CREATE TABLE IF NOT EXISTS bot_identity (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS workspace_selections (scope TEXT PRIMARY KEY, workspace_id TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, deleted INTEGER NOT NULL, data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS memories_scope ON memories(scope, deleted);
         CREATE TABLE IF NOT EXISTS reply_contexts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -256,6 +257,13 @@ export class BotStore {
             this.saveOutbox({ ...item, state: 'sending' });
             return true;
         });
+    }
+    getWorkspaceSelection(key) {
+        const row = this.db.prepare('SELECT workspace_id FROM workspace_selections WHERE scope = ?').get(key);
+        return row && String(row.workspace_id);
+    }
+    setWorkspaceSelection(key, workspaceId) {
+        this.db.prepare('INSERT OR REPLACE INTO workspace_selections VALUES (?, ?)').run(key, workspaceId);
     }
     getEvent(id) {
         const row = this.db.prepare('SELECT data FROM events WHERE id = ?').get(id);

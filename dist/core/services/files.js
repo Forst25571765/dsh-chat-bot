@@ -5,11 +5,13 @@ export class FileService {
     config;
     auth;
     store;
+    router;
     limits;
-    constructor(config, auth, store) {
+    constructor(config, auth, store, router) {
         this.config = config;
         this.auth = auth;
         this.store = store;
+        this.router = router;
         this.limits = { maxFiles: 8, maxFileBytes: 20 * 1024 * 1024, maxTotalBytes: 50 * 1024 * 1024, ...config.files };
         if ([this.limits.maxFiles, this.limits.maxFileBytes, this.limits.maxTotalBytes].some(value => !Number.isSafeInteger(value) || value <= 0)
             || this.limits.maxFiles > 32 || (this.limits.allowedMediaTypes !== undefined && (!Array.isArray(this.limits.allowedMediaTypes)
@@ -26,7 +28,7 @@ export class FileService {
         return this.store;
     }
     scope(message) {
-        return { botId: this.auth.botId, workspaceId: this.config.workspaceId, platform: message.platform,
+        return { botId: this.auth.botId, workspaceId: this.router?.workspaceFor(message) ?? this.config.workspaceId, platform: message.platform,
             accountId: message.botId, chatType: message.chatType, chatId: message.chatId, threadId: message.threadId ?? '', ownerId: message.senderId };
     }
     scopeFor(message) { this.auth.authorize(message); return this.scope(message); }

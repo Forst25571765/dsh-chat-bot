@@ -4,6 +4,7 @@ import type { BackendSession } from '../core/ports/backend.js'
 import type { BotRepository } from '../core/ports/repositories.js'
 import type { HostAgent, HostControlContext } from './interactions.js'
 import { attachmentReadTool } from './dsh-files.js'
+import { workspaceReadTool } from './read-workspace.js'
 
 interface Execution { readonly name: string; readonly agent?: HostAgent }
 export interface HostScopedTools {
@@ -15,7 +16,7 @@ export interface HostScopedTools {
 const readonlyTools = ['web_search', 'web_fetch'] as const
 interface InstalledAccess {
   owner: HostAccess
-  readonly mode: 'attachment' | 'restricted' | 'operator'
+  readonly mode: 'attachment' | 'workspace' | 'restricted' | 'operator'
 }
 const installed = new WeakMap<HostAgent, InstalledAccess>()
 
@@ -24,7 +25,7 @@ export class HostAccess {
   private closed = false
   private readonly dispose: () => void
   constructor(private readonly host: HostControlContext, private readonly store: Pick<BotRepository, 'pendingTasksForSession' | 'bindingForSession'>,
-    private readonly auth: AuthorizationService) {
+    private readonly auth: AuthorizationService, private readonly workspaceIds: readonly string[] = []) {
     if (!host.tools?.guard) throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少全局工具执行守卫，Bot 未启动。')
     this.dispose = host.tools.guard(execution => {
       if (!execution.agent || !store.bindingForSession(execution.agent.id)) return
@@ -38,7 +39,7 @@ export class HostAccess {
     if (!agent || !tools || typeof tools.restrict !== 'function' || typeof tools.guard !== 'function' || typeof tools.get !== 'function') {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少当前版本所需的工具隔离接口，已拒绝提交。')
     }
-    const mode = session.route.attachmentReading ? 'attachment' : session.route.executionMode ?? 'operator'
+    const mode = session.route.attachmentReading ? 'attachment' : session.route.workspaceReading ? 'workspace' : session.route.executionMode ?? 'operator'
     const previous = installed.get(agent)
     if (previous) {
       if (previous.mode !== mode) throw new BotError('SESSION_MODE', '不能在同一 DSH 会话内混用不同的工具权限。')
@@ -46,6 +47,7 @@ export class HostAccess {
       return
     }
     if (mode === 'attachment') tools.restrict({ allow: [attachmentReadTool] })
+    if (mode === 'workspace') tools.restrict({ allow: [workspaceReadTool] })
     if (mode === 'restricted') tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) })
     const binding: InstalledAccess = { owner: this, mode }
     installed.set(agent, binding)
@@ -54,6 +56,18 @@ export class HostAccess {
 
   isAttachmentSession(agent: HostAgent): boolean {
     return this.store.bindingForSession(agent.id)?.session.route.attachmentReading === true
+  }
+
+  isWorkspaceSession(agent: HostAgent): boolean {
+    const route = this.store.bindingForSession(agent.id)?.session.route
+    return Boolean(route?.workspaceReading && !route.attachmentReading)
+  }
+
+  workspaceTask(agent: HostAgent | undefined) {
+    const task = agent && this.currentTask(agent)
+    if (!task?.session.route.workspaceReading || task.session.route.attachmentReading || task.cancelRequested
+      || !this.workspaceIds.includes(task.session.route.workspaceId)) throw new BotError('WORKSPACE_SCOPE', '只能读取本次任务获准的工作区。')
+    return task
   }
 
   attachment(agent: HostAgent | undefined, fileId: string) {
@@ -90,6 +104,11 @@ export class HostAccess {
         return execution.name === attachmentReadTool ? undefined : '附件阅读会话只允许读取本次附件，不能执行其他工具。'
       }
       if (execution.name === attachmentReadTool) return '只能在附件阅读会话中读取本次附件。'
+      if (task.session.route.workspaceReading) {
+        return execution.name === workspaceReadTool && this.workspaceIds.includes(task.session.route.workspaceId) && !task.cancelRequested
+          ? undefined : '此工作区会话只允许读取已授权的项目文件。'
+      }
+      if (execution.name === workspaceReadTool) return '只能在选定的项目工作区内读取文件。'
       if (task.session.route.executionMode === 'restricted' && !readonlyTools.includes(execution.name as typeof readonlyTools[number])) {
         return '普通用户仅可问答、阅读授权附件和搜索公开网页，不能执行电脑操作。'
       }

@@ -82,6 +82,8 @@ export interface HostSessionController {
 export interface HostWorkspaceRegistry {
     get(workspaceId: string): {
         readonly sessionIds: readonly string[];
+        readonly title?: string;
+        readonly path?: string;
     } | undefined;
 }
 export declare function object(value: unknown): Record<string, unknown>;
@@ -96,6 +98,7 @@ export declare class DshHostGateway implements DshGateway {
         readonly interactions: HostInteractions;
         readonly access?: HostAccess;
     } | undefined, files?: DshFileBridge | undefined);
+    workspaceTitle(id: string): string | undefined;
     get fileSupport(): {
         input: boolean;
         output: boolean;

@@ -10,6 +10,8 @@ export interface ConversationRoute extends Pick<
   readonly memberId?: string
   /** 缺省为管理员操作路线；受限会话使用独立绑定键。 */
   readonly executionMode?: 'restricted'
+  /** 已授权的额外工作区使用独立的只读工具会话。 */
+  readonly workspaceReading?: true
   /** 托管附件在单独的只读会话中按需读取。 */
   readonly attachmentReading?: true
 }
@@ -94,6 +96,8 @@ export type TaskSnapshot =
  * 不得盲目重复提交。调用方负责在每次查询、取消和回答前核实授权及归属。
  */
 export interface BackendGateway {
+  /** 只查询部署允许的具体 ID，未登记时返回 undefined。 */
+  workspaceTitle?(id: string): string | undefined
   /** 省略表示不支持文件，调用方必须明确拒绝附件而非只提交正文。 */
   readonly fileSupport?: BackendFileSupport
   createSession(request: CreateSessionRequest, signal: AbortSignal): Promise<BackendSession>

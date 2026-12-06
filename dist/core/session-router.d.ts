@@ -4,6 +4,7 @@ import type { SessionRepository } from './ports/repositories.js';
 export type GroupSessionMode = 'shared' | 'per-user';
 export interface SessionPolicy {
     readonly workspaceId: string;
+    readonly workspaceIds?: readonly string[];
     readonly presetId?: string;
     readonly groupSessionMode: GroupSessionMode;
     readonly channels?: readonly ChannelAccessPolicy[];
@@ -19,8 +20,17 @@ export declare class SessionRouter {
     private readonly gateway;
     private readonly creationQueue;
     private modeFor?;
-    constructor(policy: SessionPolicy, store: SessionRepository, gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>);
+    constructor(policy: SessionPolicy, store: SessionRepository, gateway: Pick<BackendGateway, 'createSession' | 'fileSupport' | 'workspaceTitle'>);
     setModeResolver(resolve: (message: ChatMessage) => 'restricted' | 'operator'): void;
+    private selectionKey;
+    currentWorkspace(message: ChatMessage): string;
+    workspaceFor(message: ChatMessage): string;
+    availableWorkspaces(): {
+        id: string;
+        title: string;
+    }[];
+    selectWorkspace(message: ChatMessage, name: string): string;
+    queueKeyFor(message: ChatMessage): string;
     routeFor(message: ChatMessage): ConversationRoute;
     private routeForScope;
     keyFor(message: ChatMessage): string;

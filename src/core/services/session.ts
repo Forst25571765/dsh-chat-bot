@@ -6,6 +6,21 @@ import { taskRef } from './task-ref.js'
 export class SessionService {
   constructor(private readonly options: ServiceDependencies) {}
 
+  workspace(message: ChatMessage, args: string): string {
+    const { auth, router } = this.options
+    auth.require(message, 'workspace.select')
+    if (!args) {
+      const choices = router.availableWorkspaces()
+      const current = router.currentWorkspace(message)
+      const title = choices.find(item => item.id === current)?.title ?? '工作区已失效'
+      return ['当前工作区：' + title, '可用工作区：', ...choices.map(item => item.title + ' (' + item.id + ')'),
+        '切换：' + this.options.commandLink('workspace.select', 'use 工作区名或ID')].join('\n')
+    }
+    const name = /^use\s+(.+)$/u.exec(args)?.[1]?.trim()
+    if (!name) throw new BotError('USAGE', '请提供 use 和工作区名或 ID。')
+    return '已切换到工作区：' + router.selectWorkspace(message, name) + '。'
+  }
+
   async startNew(message: ChatMessage, requestId: string, signal: AbortSignal, context?: MessageContext): Promise<string> {
     const { auth, config, router, store, gateway } = this.options
     const actor = auth.require(message, 'session.reset')

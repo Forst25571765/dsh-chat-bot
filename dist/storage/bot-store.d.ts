@@ -36,6 +36,8 @@ export declare class BotStore implements BotRepository {
     hasPendingReplies(key: string): boolean;
     setOutboxState(id: string, state: OutboxRecord['state']): void;
     claimOutbox(id: string): boolean;
+    getWorkspaceSelection(key: string): string | undefined;
+    setWorkspaceSelection(key: string, workspaceId: string): void;
     getEvent(id: string): EventRecord | undefined;
     admitEvent(value: EventRecord): EventRecord;
     getMemory(id: string): MemoryItem | undefined;

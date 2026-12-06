@@ -35,6 +35,10 @@ export class DshHostGateway {
         this.integration = integration;
         this.files = files;
     }
+    workspaceTitle(id) {
+        const workspace = this.workspaces.get(id);
+        return workspace && (workspace.title || id);
+    }
     get fileSupport() {
         return { input: Boolean(this.files?.prepareInputs), output: Boolean(this.files?.collectOutputs),
             acceptedMediaTypes: this.files?.acceptedMediaTypes, readOnDemand: this.files?.readOnDemand };
@@ -49,7 +53,7 @@ export class DshHostGateway {
     }
     async createSession(request, signal) {
         signal.throwIfAborted();
-        if ((request.route.executionMode === 'restricted' || request.route.attachmentReading) && !this.integration?.access) {
+        if ((request.route.executionMode === 'restricted' || request.route.attachmentReading || request.route.workspaceReading) && !this.integration?.access) {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。');
         }
         this.assertWorkspace(request.route.workspaceId);
@@ -93,7 +97,7 @@ export class DshHostGateway {
             throw new BotError('ROUTE_MISMATCH', '会话不属于该聊天绑定，已拒绝提交。');
         }
         this.assertWorkspace(route.workspaceId, session.sessionId);
-        if ((route.executionMode === 'restricted' || route.attachmentReading) && !this.integration?.access) {
+        if ((route.executionMode === 'restricted' || route.attachmentReading || route.workspaceReading) && !this.integration?.access) {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。');
         }
         const existing = this.store.getTask(requestId);
@@ -188,7 +192,7 @@ export class DshHostGateway {
         const record = this.record(task);
         if (record.phase === 'finished' && record.outcome)
             return record.outcome;
-        if ((record.session.route.executionMode === 'restricted' || record.session.route.attachmentReading) && !this.integration?.access) {
+        if ((record.session.route.executionMode === 'restricted' || record.session.route.attachmentReading || record.session.route.workspaceReading) && !this.integration?.access) {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', '受限任务缺少执行守卫，已停止恢复。');
         }
         const state = await this.controller.state({ sessionId: task.sessionId }, signal);

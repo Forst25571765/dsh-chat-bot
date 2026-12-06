@@ -26,7 +26,7 @@ export class DeliveryService {
         return auth;
     }
     filesFor(item, auth = this.authorizationFor(item)) {
-        return item.kind === 'command' ? new FileService(this.options.config, auth, this.options.fileStore) : this.files;
+        return item.kind === 'command' ? new FileService(this.options.config, auth, this.options.fileStore, this.options.router) : this.files;
     }
     format(text, sessionId, message) {
         return this.options.replies.policy(message).format(text, sessionId);

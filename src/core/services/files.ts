@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ChatMessage } from '../contracts.js'
 import type { BotConfig } from '../config.js'
+import type { SessionRouter } from '../session-router.js'
 import type { AuthorizationService } from '../authorization.js'
 import type { FileDescriptor, FileIngress, FileRef, FileScope, FileStore, FileTransfer, IncomingFile, StoredFile } from '../ports/files.js'
 import { BotError } from '../errors.js'
@@ -8,7 +9,8 @@ import { BotError } from '../errors.js'
 /** 文件授权在核心执行，平台负责字节传输，存储实现不决定业务受众。 */
 export class FileService implements FileIngress {
   private readonly limits
-  constructor(private readonly config: BotConfig, private readonly auth: AuthorizationService, private readonly store?: FileStore) {
+  constructor(private readonly config: BotConfig, private readonly auth: AuthorizationService, private readonly store?: FileStore,
+    private readonly router?: Pick<SessionRouter, 'workspaceFor'>) {
     this.limits = { maxFiles: 8, maxFileBytes: 20 * 1024 * 1024, maxTotalBytes: 50 * 1024 * 1024, ...config.files }
     if ([this.limits.maxFiles, this.limits.maxFileBytes, this.limits.maxTotalBytes].some(value => !Number.isSafeInteger(value) || value <= 0)
       || this.limits.maxFiles > 32 || (this.limits.allowedMediaTypes !== undefined && (!Array.isArray(this.limits.allowedMediaTypes)
@@ -26,7 +28,7 @@ export class FileService implements FileIngress {
   }
 
   private scope(message: ChatMessage): FileScope {
-    return { botId: this.auth.botId, workspaceId: this.config.workspaceId, platform: message.platform,
+    return { botId: this.auth.botId, workspaceId: this.router?.workspaceFor(message) ?? this.config.workspaceId, platform: message.platform,
       accountId: message.botId, chatType: message.chatType, chatId: message.chatId, threadId: message.threadId ?? '', ownerId: message.senderId }
   }
 

@@ -48,7 +48,7 @@ export interface HostSessionController {
 }
 
 export interface HostWorkspaceRegistry {
-  get(workspaceId: string): { readonly sessionIds: readonly string[] } | undefined
+  get(workspaceId: string): { readonly sessionIds: readonly string[]; readonly title?: string; readonly path?: string } | undefined
 }
 
 export function object(value: unknown): Record<string, unknown> {
@@ -83,6 +83,11 @@ export class DshHostGateway implements DshGateway {
     private readonly files?: DshFileBridge,
   ) {}
 
+  workspaceTitle(id: string): string | undefined {
+    const workspace = this.workspaces.get(id)
+    return workspace && (workspace.title || id)
+  }
+
   get fileSupport() {
     return { input: Boolean(this.files?.prepareInputs), output: Boolean(this.files?.collectOutputs),
       acceptedMediaTypes: this.files?.acceptedMediaTypes, readOnDemand: this.files?.readOnDemand }
@@ -98,7 +103,7 @@ export class DshHostGateway implements DshGateway {
 
   async createSession(request: DshCreateSessionRequest, signal: AbortSignal): Promise<DshSession> {
     signal.throwIfAborted()
-    if ((request.route.executionMode === 'restricted' || request.route.attachmentReading) && !this.integration?.access) {
+    if ((request.route.executionMode === 'restricted' || request.route.attachmentReading || request.route.workspaceReading) && !this.integration?.access) {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。')
     }
     this.assertWorkspace(request.route.workspaceId)
@@ -142,7 +147,7 @@ export class DshHostGateway implements DshGateway {
       throw new BotError('ROUTE_MISMATCH', '会话不属于该聊天绑定，已拒绝提交。')
     }
     this.assertWorkspace(route.workspaceId, session.sessionId)
-    if ((route.executionMode === 'restricted' || route.attachmentReading) && !this.integration?.access) {
+    if ((route.executionMode === 'restricted' || route.attachmentReading || route.workspaceReading) && !this.integration?.access) {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。')
     }
     const existing = this.store.getTask(requestId)
@@ -234,7 +239,7 @@ export class DshHostGateway implements DshGateway {
     signal.throwIfAborted()
     const record = this.record(task)
     if (record.phase === 'finished' && record.outcome) return record.outcome
-    if ((record.session.route.executionMode === 'restricted' || record.session.route.attachmentReading) && !this.integration?.access) {
+    if ((record.session.route.executionMode === 'restricted' || record.session.route.attachmentReading || record.session.route.workspaceReading) && !this.integration?.access) {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', '受限任务缺少执行守卫，已停止恢复。')
     }
     const state = await this.controller.state({ sessionId: task.sessionId }, signal)

@@ -80,6 +80,7 @@ export interface OutboxRecord {
 }
 export interface EventRecord {
     readonly id: string;
+    readonly workspaceId?: string;
     readonly message: ChatMessage;
     readonly kind: 'task' | 'command';
     readonly commandId?: string;
@@ -111,6 +112,8 @@ export interface BotRepository {
     bindingForSession(sessionId: string): SessionBinding | undefined;
     saveBinding(binding: SessionBinding): void;
     resetBinding(key: string, requestId: string): void;
+    getWorkspaceSelection?(key: string): string | undefined;
+    setWorkspaceSelection?(key: string, workspaceId: string): void;
     bindingHistory(key: string): SessionBinding[];
     getTask(id: string): TaskRecord | undefined;
     saveTask(task: TaskRecord): void;
@@ -144,7 +147,7 @@ export interface BotRepository {
     close(): void;
 }
 export type ReplyContextRepository = Pick<BotRepository, 'putReplyContext' | 'getReplyContext'>;
-export type SessionRepository = Pick<BotRepository, 'getBinding' | 'saveBinding' | 'resetBinding' | 'bindingHistory'>;
+export type SessionRepository = Pick<BotRepository, 'getBinding' | 'saveBinding' | 'resetBinding' | 'bindingHistory' | 'getWorkspaceSelection' | 'setWorkspaceSelection'> & Partial<Pick<BotRepository, 'getEvent'>>;
 export type TaskRepository = Pick<BotRepository, 'getTask' | 'saveTask' | 'pendingTasksForSession' | 'tasksForRoute' | 'recoverableTasks'>;
 export type MemoryRepository = Pick<BotRepository, 'getMemory' | 'memoriesForScopes' | 'putMemory' | 'deleteMemory'>;
 export type CommandRepository = Pick<BotRepository, 'getCommand' | 'saveCommand' | 'interruptedCommands' | 'getEvent' | 'admitEvent'>;

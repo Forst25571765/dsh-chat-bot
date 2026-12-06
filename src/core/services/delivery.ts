@@ -26,7 +26,7 @@ export class DeliveryService {
   }
 
   private filesFor(item: OutboxRecord, auth = this.authorizationFor(item)): FileService {
-    return item.kind === 'command' ? new FileService(this.options.config, auth, this.options.fileStore) : this.files
+    return item.kind === 'command' ? new FileService(this.options.config, auth, this.options.fileStore, this.options.router) : this.files
   }
 
   format(text: string, sessionId: string, message: ChatMessage): string {

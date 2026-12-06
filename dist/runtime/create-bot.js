@@ -8,6 +8,7 @@ import { errorLabel } from '../core/ports/logging.js';
 import { attachmentReadBridge } from '../host/dsh-files.js';
 import { HostAccess } from '../host/access.js';
 import { registerAttachmentReader } from '../host/read-attachment.js';
+import { registerWorkspaceReader } from '../host/read-workspace.js';
 import { createCommandRegistry } from '../commands/index.js';
 import { BotStore } from '../storage/bot-store.js';
 import { LocalFileStore } from '../storage/file-store.js';
@@ -25,7 +26,7 @@ export function createBot(options) {
     const router = new SessionRouter(config, options.store, options.gateway);
     const commands = createCommandRegistry({ ...config.commands, prefixes: config.commandPrefixes, memory: config.memory?.enabled, commands: options.commands });
     const application = new BotApplication({ ...options, config, auth, router, commands, replies: channels });
-    const runtime = new BotRuntime(application.handler, { queueKey: message => router.keyFor(message), bypassQueue: message => application.isControlMessage(message) });
+    const runtime = new BotRuntime(application.handler, { queueKey: message => router.queueKeyFor(message), bypassQueue: message => application.isControlMessage(message) });
     return { application, runtime, channels, auth, router, commands,
         async run(signal) {
             commands.seal();
@@ -76,6 +77,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
     let interactions;
     let access;
     let disposeReader;
+    let disposeWorkspaceReader;
     let fileSweep;
     try {
         const toolRegistry = !options.dshFiles && host.tools?.register ? { register: host.tools.register.bind(host.tools) } : undefined;
@@ -128,7 +130,12 @@ export async function startDshBot(config, deployments, host, signal, log, option
         const integration = { host, interactions };
         const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles);
         bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore });
-        access = integration.access = new HostAccess(host, store, bot.auth);
+        access = integration.access = new HostAccess(host, store, bot.auth, config.workspaceIds);
+        if (config.workspaceIds?.length) {
+            if (!host.tools?.register)
+                throw new BotError('WORKSPACE_FILES', '额外工作区需要 DSH 工具注册服务。');
+            disposeWorkspaceReader = registerWorkspaceReader({ register: host.tools.register.bind(host.tools) }, access, host.workspaceRegistry);
+        }
         fileService = bot.application.services.files;
         if (toolRegistry)
             disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files);
@@ -139,6 +146,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
         local.abort();
         clearInterval(fileSweep);
         disposeReader?.();
+        disposeWorkspaceReader?.();
         access?.close();
         interactions?.close();
         store.close();

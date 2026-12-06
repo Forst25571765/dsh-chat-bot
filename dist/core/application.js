@@ -27,7 +27,7 @@ export class BotApplication {
         options.router.setModeResolver(message => options.auth.modeFor(message));
         const dependencies = { ...options, commandLink: (id, args) => options.commands.render(id, args),
             commandAllowed: (message, id) => this.commandAllowed(message, id) };
-        const files = new FileService(options.config, options.auth, options.fileStore);
+        const files = new FileService(options.config, options.auth, options.fileStore, options.router);
         this.delivery = new DeliveryService(dependencies, files, options.commands);
         this.services = this.createServices(options.auth, files);
         this.recovery = new RecoveryService(dependencies, this.delivery);
@@ -42,7 +42,7 @@ export class BotApplication {
         const command = this.options.commands.get(id);
         return Boolean(command && this.options.auth.commandAllowed(message, command));
     }
-    createServices(auth, files = new FileService(this.options.config, auth, this.options.fileStore)) {
+    createServices(auth, files = new FileService(this.options.config, auth, this.options.fileStore, this.options.router)) {
         const dependencies = { ...this.options, auth, commandLink: (id, args) => this.options.commands.render(id, args),
             commandAllowed: (message, id) => this.commandAllowed(message, id) };
         const memory = new MemoryService(dependencies);
@@ -79,9 +79,12 @@ export class BotApplication {
                 return '该消息标识已用于控制命令，已拒绝重新解释为任务。';
             const proposed = parsed.kind === 'text' ? { id, message, kind: 'task', inputText: parsed.text }
                 : { id, message, kind: 'command', commandId: parsed.command?.id ?? 'unknown:' + parsed.name, args: parsed.args };
-            const event = store.admitEvent(proposed);
+            const event = store.admitEvent({ ...proposed, workspaceId: this.options.router.currentWorkspace(message) });
             if (!sameMessage(event.message, message))
                 throw new BotError('EVENT_CONFLICT', '消息标识与原请求不一致，已拒绝处理。');
+            if (event.workspaceId && this.options.router.workspaceFor(message) !== event.workspaceId) {
+                throw new BotError('WORKSPACE_SCOPE', '原消息的工作区已不在当前授权范围内。');
+            }
             if (event.kind === 'task')
                 return await this.services.tasks.execute(message, signal, context, event.inputText ?? message.text);
             const command = commands.get(event.commandId ?? (parsed.kind === 'command' ? parsed.command?.id ?? '' : ''));
