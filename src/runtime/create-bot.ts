@@ -47,7 +47,7 @@ export function createBot(options: CreateBotOptions) {
   const router = new SessionRouter(config, options.store, options.gateway)
   const commands = createCommandRegistry({ ...config.commands, prefixes: config.commandPrefixes, memory: config.memory?.enabled, commands: options.commands })
   const application = new BotApplication({ ...options, config, auth, router, commands, replies: channels })
-  const runtime = new BotRuntime(application.handler, { queueKey: message => router.queueKeyFor(message), bypassQueue: message => application.isControlMessage(message) })
+  const runtime = new BotRuntime(application.handler, { queueKey: (message, incoming) => router.queueKeyFor(message, incoming), bypassQueue: message => application.isControlMessage(message) })
   return { application, runtime, channels, auth, router, commands,
     async run(signal: AbortSignal): Promise<void> {
       commands.seal()

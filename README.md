@@ -29,7 +29,7 @@
 | `src/host/runtime.ts`、`src/host/config.ts`、`src/host/dsh-gateway.ts` | 原运行入口、配置和网关类型的兼容导出。 |
 | `src/host/dsh-host-gateway.ts` | 对接固定版本的 `sessionController` 与 `workspaceRegistry`，关联请求与真实回合。 |
 | `src/host/interactions.ts` | 自动同意当前管理员任务的审批、拒绝普通用户审批，桥接补充问题并维护宿主 timed wait 声明。 |
-| `src/storage/file-store.ts`、`src/host/read-attachment.ts` | 私有附件存储、过期清理，以及 DSH 按需读取文本和 PDF 的工具。 |
+| `src/storage/file-store.ts`、`src/host/read-attachment.ts` | 私有附件存储、过期清理，以及 DSH 按需读取 Word、纯文本、Markdown 和 PDF 的工具。 |
 | `src/storage/` | SQLite schema v3、稳定文件映射、事务与单实例锁；保存业务状态、记忆和回复引用。 |
 | `src/index.ts`、`src/standalone.ts` | 分别提供 DSH 插件入口和独立运行入口。 |
 | `.nvmrc`、`.npmrc`、`package.json`、`package-lock.json` | 声明开发环境、依赖版本及完整依赖树。 |
@@ -243,7 +243,11 @@ import { createWeixinAdapter, type WeixinClient } from 'dsh-chat-bot/weixin'
 
 ### 文件接口与接入边界
 
-DSH 插件默认使用 Bot 本地文件存储和 `read_attachment` 工具。模型收到附件清单后，可按文件 ID、页码和字符位置读取本轮已授权的附件。工具支持 UTF-8 文本和有文字层的 PDF，无法读取时会返回错误。QQ 和微信的文件下载、上传及平台发送由各自渠道适配器接入。
+在 DSH 插件模式下，QQ 私聊直接发送 Word（`.doc`、`.docx`）、TXT、Markdown 或带文字层的 PDF 原文件，即可收到中文摘要。文件随消息带有问题时，机器人按问题阅读。也可以先发文件，然后在原文件消息上选择「回复」，再发「这份纪要里谁负责演示，截止时间是哪天？」。
+
+在已经授权的测试群里，先发送文件，长按或右键那条文件消息并选择「回复」，从 @ 名单选中机器人，写好问题后发送。QQ 会在支持的引用消息中附上原文件。若客户端支持在同一条群 @ 消息中附文件，也可直接发送。
+
+DSH 默认使用 Bot 本地文件存储和 `read_attachment` 工具。QQ 在核对账号和聊天权限后下载本条消息的附件，给模型的清单仅包含托管文件 ID、名称、格式和大小。Word 提取正文，TXT 和 Markdown 支持 UTF-8、带 BOM 的 UTF-16 和常见中文 GBK/GB18030 编码。长正文可按字符位置续读，PDF 可按页读取。遇到损坏、加密或没有文字的文档会提示具体情况。
 
 | 接口/字段 | 职责与接入位置 |
 | --- | --- |
@@ -257,7 +261,7 @@ DSH 插件默认使用 Bot 本地文件存储和 `read_attachment` 工具。模�
 
 类型和 FileService 从 `dsh-chat-bot/core` 导出，DshFileBridge 从 `dsh-chat-bot/runtime` 导出。程序装配时可向 createBot 注入 fileStore，或通过 startDshBot 装配 DSH 的默认实现。DSH 插件可提供 botFileStore、dshFileBridge 服务覆盖对应实现。
 
-渠道工厂的 context.files.receive 是入站文件入口，只可在监听启动后调用。先构造真实账号、聊天、发送者与消息身份，传入附件名称、类型、稳定 sourceId 和按需读取的字节流，取得 FileRef 后放进消息 attachments。入口在读取流前鉴权；实际平台下载留在渠道层。当前系统命令不接收附件，文件作为普通任务提交。
+QQ 适配器把本条消息的文件名、类型和延迟下载函数放在 `Delivery.incomingFiles` 中。核心校验授权和整组文件的数量、大小，再接收文件并生成 `FileRef`。其他渠道也可在监听启动后调用 `context.files.receive`，传入消息身份和字节流，将返回的 `FileRef` 放进 `message.attachments`。带文件的消息作为普通任务提交。
 
 普通用户默认可通过 `file.write` 和 `file.read` 接收并读取自己的授权附件。可选渠道 `permissions` 数组作为权限上限。内置附件阅读在独立的只读会话中运行，群聊按发送者隔离。该会话对所有角色只开放 `read_attachment`，工具每次校验当前任务和附件归属。`/status`、`/stop`、`/result` 可在原聊天定位本人附件任务，执行仍受各命令的权限配置约束。
 
@@ -344,7 +348,7 @@ npm run build
 npm start
 ```
 
-看到“QQ 机器人已就绪，正在监听文本消息。”后，向机器人私聊发送文字，或在允许使用的群里 @ 它，预期得到“收到：原文”。Ctrl+C 停止连接。
+看到“QQ 机器人已就绪，正在监听消息。”后，向机器人私聊发送文字，或在允许使用的群里 @ 它，预期得到“收到：原文”。Ctrl+C 停止连接。
 
 作为 DSH 插件运行时，先安装固定版本宿主和插件管理工具：
 

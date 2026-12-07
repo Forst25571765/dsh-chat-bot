@@ -77,7 +77,7 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
     await assert.rejects(reader.execute({ fileId: other.id }, modelArgs), /当前任务已获授权/)
     const contents = []
     for (const [file, page] of [[pdf, 2], [text, 1]]) contents.push(await reader.execute({ fileId: file.id, page }, modelArgs))
-    await assert.rejects(reader.execute({ fileId: binary.id }, modelArgs), /只能读取 UTF-8 文本和有文字层的 PDF/)
+    await assert.rejects(reader.execute({ fileId: binary.id }, modelArgs), /支持 Word、TXT、Markdown 和有文字层的 PDF/)
     return { text: contents.join('\n') }
   }
 

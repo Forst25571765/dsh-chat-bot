@@ -79,15 +79,18 @@ class Adapter extends LlmAdapter {
         visible: ctx.tools.get('bot_smoke_operation', agent) !== undefined })
       text = result.results[0].result.isError ? 'operation-denied' : 'operation-allowed'
     }
-    if (input === 'native-read-attachment' || input === 'native-read-project') {
+    if (input === 'native-read-attachment' || input === 'native-read-word' || input === 'native-read-project') {
       const agent = ctx.agents.requireInitiator()
       const tools = agent.ctx.get('tools')
-      const attachment = input === 'native-read-attachment'
+      const attachment = input !== 'native-read-project'
       const tool = attachment ? 'read_attachment' : 'read_workspace_file'
-      const args = attachment ? { fileId: nativeReadFileId } : { path: 'README.md' }
+      const manifest = options.messages.filter(message => message.role === 'user').flatMap(message => message.content ?? [])
+        .findLast(part => part.type === 'text' && part.text.includes('本轮附件清单'))
+      const args = attachment ? { fileId: manifest?.text.match(/file-[a-f0-9]{64}-[\w-]{36}/u)?.[0] } : { path: 'README.md' }
       if (attachment) {
-        assert.ok(contains(options, nativeReadFileId))
-        assert.ok(!contains(options, nativeReadMarker))
+        assert.ok(args.fileId, '模型输入须包含托管附件 ID')
+        if (input === 'native-read-attachment') assert.equal(args.fileId, nativeReadFileId)
+        assert.ok(!contains(options, input === 'native-read-word' ? '青竹四七' : nativeReadMarker))
       }
       const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
       try {
@@ -393,9 +396,9 @@ try {
     const file = await fileIngress.receive(message, { name: 'memo.txt', mediaType: 'application/octet-stream', sourceId: 'memo' },
       (async function* () { yield Buffer.from(nativeReadMarker) })(), attachmentLifetime.signal)
     nativeReadFileId = file.id
-    const qqSend = async (messageId, text) => {
+    const qqSend = async (messageId, text, incomingFiles) => {
       let reply
-      await receiveProjectMessage({ message: { ...message, platform: 'qq', messageId, text }, reply: async value => { reply = value } })
+      await receiveProjectMessage({ message: { ...message, platform: 'qq', messageId, text }, incomingFiles, reply: async value => { reply = value } })
       return reply
     }
     assert.match(await qqSend('list-projects', '/ws list'), /course-project/)
@@ -421,6 +424,11 @@ try {
     assert.equal(await qqSend('history-alias', '/ws history'), summary)
     await qqSend('go-default', '/ws use ' + workspace.id)
     assert.match(await qqSend('use-new-name', '/ws use QQ 联调项目'), /已切换/)
+    const wordReply = await qqSend('read-qq-word', 'native-read-word', [{
+      sourceId: 'part-1', name: '会议纪要.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      async *open() { yield readFileSync(join(repo, 'tests/fixtures/qq-document.docx')) },
+    }])
+    assert.match(wordReply, /课程验收代号是青竹四七/)
     const previousCalls = operationCalls
     await receiveAttachmentMessage({ message: { ...message, attachments: [file] }, reply: async text => attachmentReplies.push(text) })
     assert.match(attachmentReplies[0], new RegExp(nativeReadMarker))

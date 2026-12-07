@@ -3,7 +3,7 @@ import type { ChatMessage } from '../contracts.js'
 import type { BotConfig } from '../config.js'
 import type { SessionRouter } from '../session-router.js'
 import type { AuthorizationService } from '../authorization.js'
-import type { FileDescriptor, FileIngress, FileRef, FileScope, FileStore, FileTransfer, IncomingFile, StoredFile } from '../ports/files.js'
+import type { FileDescriptor, FileIngress, FileRef, FileScope, FileStore, FileTransfer, IncomingAttachment, IncomingFile, StoredFile } from '../ports/files.js'
 import { BotError } from '../errors.js'
 
 /** 文件授权在核心执行，平台负责字节传输，存储实现不决定业务受众。 */
@@ -110,6 +110,35 @@ export class FileService implements FileIngress {
   }
 
   async receive(message: ChatMessage, file: IncomingFile, content: AsyncIterable<Uint8Array>, signal: AbortSignal): Promise<FileRef> {
+    const stored = await this.storeIncoming(message, file, content, signal, this.limits.maxFileBytes)
+    return { id: stored.id }
+  }
+
+  async receiveBatch(message: ChatMessage, files: readonly IncomingAttachment[], signal: AbortSignal): Promise<FileRef[]> {
+    signal.throwIfAborted()
+    this.auth.require(message, 'file.write')
+    this.auth.require(message, 'file.read')
+    if (files.length > this.limits.maxFiles || new Set(files.map(file => file.sourceId)).size !== files.length) {
+      throw new BotError('FILE_LIMIT', '附件数量超过限制或包含重复引用。')
+    }
+    let declared = 0
+    for (const file of files) {
+      this.metadata(file)
+      declared += file.sizeBytes ?? 0
+    }
+    if (declared > this.limits.maxTotalBytes) throw new BotError('FILE_LIMIT', '附件总大小超过本次任务预算。')
+    const refs: FileRef[] = []
+    let remaining = this.limits.maxTotalBytes
+    for (const file of files) {
+      const content = (async function* () { yield* file.open(signal) })()
+      const stored = await this.storeIncoming(message, file, content, signal, remaining)
+      remaining -= stored.sizeBytes
+      refs.push({ id: stored.id })
+    }
+    return refs
+  }
+
+  private async storeIncoming(message: ChatMessage, file: IncomingFile, content: AsyncIterable<Uint8Array>, signal: AbortSignal, remaining: number): Promise<StoredFile> {
     signal.throwIfAborted()
     this.auth.require(message, 'file.write')
     this.metadata(file)
@@ -117,7 +146,7 @@ export class FileService implements FileIngress {
     const scope = this.scope(message)
     const origin = { kind: 'incoming' as const, messageId: message.messageId }
     const idempotencyKey = createHash('sha256').update(JSON.stringify([scope, origin, file.sourceId])).digest('hex')
-    const maximum = this.limits.maxFileBytes
+    const maximum = Math.min(this.limits.maxFileBytes, remaining)
     const authorize = () => this.auth.require(message, 'file.write')
     let bytes = 0
     const guarded = async function* () {
@@ -128,7 +157,8 @@ export class FileService implements FileIngress {
       }
       if (file.sizeBytes !== undefined && bytes !== file.sizeBytes) throw new BotError('FILE_INVALID', '附件实际大小与声明不一致。')
     }
-    const stored = await this.storage().put({ ...file, scope, origin, idempotencyKey, content: guarded() }, signal)
+    const stored = await this.storage().put({ sourceId: file.sourceId, name: file.name, mediaType: file.mediaType,
+      sizeBytes: file.sizeBytes, scope, origin, idempotencyKey, content: guarded() }, signal)
     signal.throwIfAborted()
     authorize()
     if (!this.owns(stored, message) || stored.origin.kind !== 'incoming' || stored.origin.messageId !== message.messageId
@@ -138,6 +168,7 @@ export class FileService implements FileIngress {
       || (stored.expiresAt !== undefined && (!Number.isFinite(stored.expiresAt) || stored.expiresAt <= Date.now()))) {
       throw new BotError('FILE_EXPIRED', '文件存储返回了失效的附件，请重新上传。')
     }
-    return { id: stored.id }
+    if (stored.sizeBytes > remaining) throw new BotError('FILE_LIMIT', '附件总大小超过本次任务预算。')
+    return stored
   }
 }

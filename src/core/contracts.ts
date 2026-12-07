@@ -1,4 +1,4 @@
-import type { FileRef, FileTransfer } from './ports/files.js'
+import type { FileRef, FileTransfer, IncomingAttachment } from './ports/files.js'
 
 /** 平台适配器把收到的文本、附件引用和回复地址绑定在同一次投递中。 */
 export interface ChatMessage {
@@ -23,6 +23,7 @@ export interface ReplyContent {
 
 export interface Delivery {
   readonly message: ChatMessage
+  readonly incomingFiles?: readonly IncomingAttachment[]
   readonly replyAddress?: ReplyAddress
   reply(text: string): Promise<void>
 }
@@ -41,6 +42,7 @@ export interface ReplyAddress {
 }
 
 export interface MessageContext {
+  readonly incomingFiles?: readonly IncomingAttachment[]
   readonly replyAddress?: ReplyAddress
   readonly routeBusy: boolean
   readonly source?: ChannelIdentity
@@ -70,7 +72,7 @@ export type MessageHandler = (
 
 export interface BotRunOptions {
   /** 队列覆盖处理与实际发送，保证同一路线的普通回复顺序。 */
-  queueKey?(message: ChatMessage): string
+  queueKey?(message: ChatMessage, hasIncomingFiles?: boolean): string
   bypassQueue?(message: ChatMessage): boolean
   ready?(): void
 }

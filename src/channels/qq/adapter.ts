@@ -4,6 +4,7 @@ import { BotError } from '../../core/errors.js'
 import { errorLabel, type Log } from '../../core/ports/logging.js'
 import { qqReplyPolicy } from './reply.js'
 import type { QqClient } from './types.js'
+import { qqDocuments } from './documents.js'
 
 export class QqAdapter implements ChannelAdapter {
   get identity() { return { platform: 'qq', accountId: this.botId } }
@@ -29,7 +30,7 @@ export class QqAdapter implements ChannelAdapter {
     if (signal.aborted) return
     const pending = new Set<Promise<void>>()
     let accepting = true
-    const onReady = () => { this.log.info('QQ 机器人已就绪，正在监听文本消息。'); ready?.() }
+    const onReady = () => { this.log.info('QQ 机器人已就绪，正在监听消息。'); ready?.() }
     const onError = (error: Error) => this.log.warn('QQ 连接异常：' + errorLabel(error))
     const onMessage: QQBotEventMap['message'] = async (_context, event) => {
       if (!accepting || signal.aborted) return
@@ -69,12 +70,19 @@ export class QqAdapter implements ChannelAdapter {
     const direct = event.rawEventType === 'C2C_MESSAGE_CREATE' && event.kind === 'c2c'
     const mentioned = event.rawEventType === 'GROUP_AT_MESSAGE_CREATE' && event.kind === 'group'
     if ((!direct && !mentioned) || !target || target.scope !== event.kind) return
-    const text = event.content?.trim()
-    if (!text || !event.senderId || !event.messageId || !target.targetId) return
+    let text = event.content?.trim() ?? ''
+    const attachments = qqDocuments(event)
+    if (mentioned && attachments.length) {
+      const mention = /^<@!?([^>]+)>\s*/u.exec(text)
+      if (mention && (mention[1] === this.botId || event.mentions?.some(user => user.is_you &&
+        [user.id, user.member_openid, user.user_openid].includes(mention[1])))) text = text.slice(mention[0].length)
+    }
+    if ((!text && !attachments.length) || !event.senderId || !event.messageId || !target.targetId) return
     // SDK 将原事件的 messageId 作为 msgId 用于被动回复，保留完整的回复地址。
     const replyTarget = { ...target, msgId: target.msgId || event.messageId }
     const timestamp = Date.parse(event.timestamp)
     return {
+      ...(attachments.length ? { incomingFiles: attachments } : {}),
       replyAddress: {
         platform: 'qq', botId: this.botId, chatType: direct ? 'direct' : 'group', chatId: target.targetId,
         messageId: replyTarget.msgId, receivedAt: Number.isFinite(timestamp) ? Math.min(timestamp, Date.now()) : Date.now(),

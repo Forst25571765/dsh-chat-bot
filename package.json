@@ -29,6 +29,6 @@
     "check:host": "node scripts/check-dsh-host.mjs",
     "check": "npm run typecheck && npm run build && npm test"
   },
-  "dependencies": { "@tencent-connect/qqbot-nodejs": "1.0.6", "pdfjs-dist": "6.5.438" },
-  "devDependencies": { "@types/node": "24.19.4", "typescript": "5.9.3" }
+  "dependencies": { "@tencent-connect/qqbot-nodejs": "1.0.6", "pdfjs-dist": "6.5.438", "word-extractor": "1.0.4" },
+  "devDependencies": { "@types/node": "24.19.4", "@types/word-extractor": "1.0.6", "typescript": "5.9.3" }
 }

@@ -31,7 +31,7 @@ export declare class SessionRouter {
         title: string;
     }[];
     selectWorkspace(message: ChatMessage, name: string): string;
-    queueKeyFor(message: ChatMessage): string;
+    queueKeyFor(message: ChatMessage, hasIncomingFiles?: boolean): string;
     routeFor(message: ChatMessage): ConversationRoute;
     private routeForScope;
     keyFor(message: ChatMessage): string;

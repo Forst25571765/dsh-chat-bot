@@ -13,7 +13,7 @@ export class BotRuntime {
 
   async listen(channel: ChannelAdapter, signal: AbortSignal, source?: ChannelIdentity, ready = this.options.ready): Promise<void> {
     if (signal.aborted) return
-    await channel.listen(async ({ message, reply, replyAddress }) => {
+    await channel.listen(async ({ message, reply, replyAddress, incomingFiles }) => {
       if (source && (source.platform !== message.platform || source.accountId !== message.botId)) {
         throw new BotError('CHANNEL_MISMATCH', '消息来源与注册渠道账号不一致。')
       }
@@ -25,11 +25,11 @@ export class BotRuntime {
       if (this.active.has(key) || this.recent.has(key)) return
       this.active.add(key)
       try {
-        const queueKey = this.options.queueKey?.(message)
+        const queueKey = this.options.queueKey?.(message, Boolean(incomingFiles?.length))
         const routeBusy = queueKey !== undefined && this.queue.has(queueKey)
         const handleDelivery = async () => {
           if (signal.aborted) return
-          const result = await this.handler(message, signal, { replyAddress, routeBusy, source })
+          const result = await this.handler(message, signal, { replyAddress, routeBusy, source, incomingFiles })
           const text = typeof result === 'string' ? result : result?.text
           if (signal.aborted || (!text?.trim() && !(typeof result === 'object' && result?.files?.length))) return
           const tracked = typeof result === 'object' ? result : undefined

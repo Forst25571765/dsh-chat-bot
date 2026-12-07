@@ -69,15 +69,41 @@ export class BotApplication {
                 throw new BotError('REPLY_MISMATCH', '回复地址不属于当前渠道账号或聊天。');
             const id = requestIdFor(message);
             const parsed = commands.parse(message.text);
-            if (parsed.kind === 'command' && message.attachments?.length)
+            const incoming = context?.incomingFiles;
+            if (parsed.kind === 'command' && (message.attachments?.length || incoming?.length))
                 throw new BotError('FILE_COMMAND', '系统命令暂不接收附件，请将文件作为普通任务发送。');
+            if (incoming?.length) {
+                auth.require(message, 'chat.submit', context?.source);
+                if (!this.options.gateway.fileSupport?.input)
+                    throw new BotError('FILE_INPUT_UNAVAILABLE', '当前 DSH 未接入附件读取。');
+                const previous = store.getEvent(id);
+                if (previous) {
+                    if (previous.kind !== 'task' || previous.message.senderId !== message.senderId || previous.message.text !== message.text
+                        || previous.message.attachments?.length !== incoming.length)
+                        throw new BotError('EVENT_CONFLICT', '消息标识与原附件请求不一致。');
+                    message = { ...message, attachments: previous.message.attachments };
+                }
+                else {
+                    const timeout = AbortSignal.timeout(this.options.config.timeoutMs);
+                    try {
+                        const attachments = await this.services.files.receiveBatch(message, incoming, AbortSignal.any([signal, timeout]));
+                        message = { ...message, attachments };
+                    }
+                    catch (error) {
+                        if (timeout.aborted)
+                            throw new BotError('FILE_TIMEOUT', '附件接收超时，请重新发送文档。');
+                        throw error;
+                    }
+                }
+            }
             const previousTask = store.getTask(id);
             const previousCommand = store.getCommand(id);
             if (previousTask && parsed.kind === 'command' && !sameMessage(previousTask.message, message))
                 return '该消息标识已用于任务，已拒绝重新解释为控制命令。';
             if (previousCommand && parsed.kind === 'text' && !sameMessage(previousCommand.message, message))
                 return '该消息标识已用于控制命令，已拒绝重新解释为任务。';
-            const proposed = parsed.kind === 'text' ? { id, message, kind: 'task', inputText: parsed.text }
+            const proposed = parsed.kind === 'text' ? { id, message, kind: 'task',
+                inputText: incoming?.length && !parsed.text.trim() ? '请阅读随消息上传的文档，用中文简要总结每份文档的要点。' : parsed.text }
                 : { id, message, kind: 'command', commandId: parsed.command?.id ?? 'unknown:' + parsed.name, args: parsed.args };
             const event = store.admitEvent({ ...proposed, workspaceId: this.options.router.currentWorkspace(message) });
             if (!sameMessage(event.message, message))

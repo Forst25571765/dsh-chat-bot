@@ -100,8 +100,9 @@ export class SessionRouter {
     return selected.title
   }
 
-  queueKeyFor(message: ChatMessage): string {
-    return this.selectionKey(message) ?? this.keyFor(message)
+  queueKeyFor(message: ChatMessage, hasIncomingFiles = false): string {
+    return this.selectionKey(message) ?? (hasIncomingFiles && this.gateway.fileSupport?.readOnDemand
+      ? routeKey(this.routeForScope(message, true)) : this.keyFor(message))
   }
 
   routeFor(message: ChatMessage): ConversationRoute {

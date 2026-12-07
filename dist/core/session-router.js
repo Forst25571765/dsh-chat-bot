@@ -81,8 +81,9 @@ export class SessionRouter {
         this.store.setWorkspaceSelection(key, selected.id);
         return selected.title;
     }
-    queueKeyFor(message) {
-        return this.selectionKey(message) ?? this.keyFor(message);
+    queueKeyFor(message, hasIncomingFiles = false) {
+        return this.selectionKey(message) ?? (hasIncomingFiles && this.gateway.fileSupport?.readOnDemand
+            ? routeKey(this.routeForScope(message, true)) : this.keyFor(message));
     }
     routeFor(message) {
         return this.routeForScope(message, Boolean(message.attachments?.length && this.gateway.fileSupport?.readOnDemand));
