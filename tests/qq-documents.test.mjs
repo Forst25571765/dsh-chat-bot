@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -18,7 +18,7 @@ const documents = {
 const qqUrl = name => 'multimedia.nt.qq.com.cn/download/' + name + '?token=private-test-ticket'
 const file = (name, overrides = {}) => ({ filename: name, content_type: 'application/octet-stream', url: qqUrl(name), ...overrides })
 
-async function setup(t, files = {}) {
+async function setup(t, files = {}, { workspaceIds, channel } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'qq-documents-'))
   const host = new ControlledHost()
   host.sessionController = host
@@ -34,8 +34,8 @@ async function setup(t, files = {}) {
   client.start = async signal => { client.emit('ready'); started.resolve(); await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })) }
   client.sendText = async (target, text) => { sent.push({ target, text }) }
   const controller = new AbortController()
-  const running = startDshBot({ workspaceId: 'w1', groupSessionMode: 'shared', dataDir, timeoutMs: 10_000, files },
-    [{ platform: 'qq', accountId: 'qq-app', ownerUserId: 'alice', allowedUserIds: [], allowedGroupIds: ['class'] }],
+  const running = startDshBot({ workspaceId: 'w1', workspaceIds, groupSessionMode: 'shared', dataDir, timeoutMs: 10_000, files },
+    [{ platform: 'qq', accountId: 'qq-app', ownerUserId: 'alice', allowedUserIds: [], allowedGroupIds: ['class'], ...channel }],
     host, controller.signal, log, { factories: { qq: () => new QqAdapter('qq-app', client, log) } })
   t.after(async () => { controller.abort(); await running; rmSync(dataDir, { recursive: true, force: true }) })
   await started.promise
@@ -51,7 +51,6 @@ async function setup(t, files = {}) {
     modelInputs.push(request.content.at(-1).text)
     const manifest = request.content.find(block => block.text.includes('本轮附件清单'))
     if (!manifest) return { text: '没有读到附件' }
-    assert.deepEqual(session.allowedTools, ['read_attachment'])
     const descriptors = JSON.parse(manifest.text.split('\n').at(-1))
     const answers = []
     for (const descriptor of descriptors) {
@@ -74,7 +73,7 @@ async function setup(t, files = {}) {
     await Promise.all(client.listeners('message').map(listener => listener({}, { ...event.msg, replyTarget: target })))
     return sent.slice(before).find(reply => reply.target.msgId === id)?.text
   }
-  return { send, host, calls, logs, fetch, modelInputs }
+  return { send, host, calls, logs, fetch, modelInputs, tools, dataDir }
 }
 
 test('QQ 私聊和群 @ 把新版和旧版 Word、TXT、Markdown 的实际正文交给附件工具', async t => {
@@ -117,6 +116,52 @@ test('QQ 能读取旧编码的中文 TXT，并给损坏的 Word 返回明确提�
   assert.match(await send([file('旧编码.txt')]), /中文/)
   fetch.mock.mockImplementation(async () => new Response(Buffer.from('incomplete Word document')))
   assert.match(await send([file('broken.docx')]), /Word.*损坏或受密码保护/)
+})
+
+test('QQ 管理员私聊在同一回合读取引用文档和当前项目，群和普通用户只读本轮文档', async t => {
+  const { host, send, tools, dataDir } = await setup(t, {}, { workspaceIds: ['w2'], channel: { allowedUserIds: ['bob'] } })
+  for (const id of ['w1', 'w2']) {
+    mkdirSync(join(dataDir, id))
+    writeFileSync(join(dataDir, id, 'README.md'), 'README marker ' + id)
+  }
+  host.workspaces.get = id => ['w1', 'w2'].includes(id) ? { title: id, path: join(dataDir, id),
+    sessionIds: host.creates.filter(request => request.workspaceId === id).map(request => request.sessionId) } : undefined
+  const check = []
+  host.onTurn = async (request, session, signal) => {
+    const agent = session.agent
+    const guard = name => session.guards[0]({ name, agent })
+    const manifest = request.content.find(b => b.text.includes('本轮附件清单'))
+    const [doc] = JSON.parse(manifest.text.split('\n').at(-1))
+    const attachment = await tools.get('read_attachment').execute({ fileId: doc.id }, { agent, signal })
+    let project
+    try { project = await tools.get('read_workspace_file').execute({ path: 'README.md' }, { agent, signal }) }
+    catch (error) { project = error.code }
+    check.push({ allowed: [...session.allowedTools].sort(), projectDenied: !!guard('read_workspace_file'),
+      operationDenied: !!guard('bash'), project, attachment })
+    return { text: '检查完成' }
+  }
+  const quote = { message_type: 103, msg_elements: [{ msg_idx: 'doc', attachments: [file('plan.md')] }] }
+  await send([], '请对照验收要求', { event: quote })
+  assert.match(await send([], '/ws use w2'), /已切换/)
+  await send([], '请对照验收要求', { event: quote })
+  await send([], '群里的问题', { type: 'GROUP_AT_MESSAGE_CREATE', event: quote })
+  await send([], '普通用户的问题', { sender: 'bob', event: quote })
+  assert.equal(check.length, 4)
+  assert.deepEqual(check.map(r => r.allowed), [
+    ['read_attachment', 'read_workspace_file'], ['read_attachment', 'read_workspace_file'], ['read_attachment'], ['read_attachment'],
+  ])
+  assert.match(check[0].project, /README marker w1/)
+  assert.match(check[1].project, /README marker w2/)
+  assert.deepEqual(check.slice(2).map(r => r.project), ['WORKSPACE_SCOPE', 'WORKSPACE_SCOPE'])
+  assert.deepEqual(check.map(r => r.projectDenied), [false, false, true, true])
+  assert.ok(check.every(r => r.operationDenied && r.attachment.includes('周五演示')))
+})
+
+test('渠道收紧工作区权限后，QQ 管理员私聊仍可读取获准附件', async t => {
+  const { host, send } = await setup(t, {}, { channel: { permissions: ['chat.submit', 'file.read', 'file.write'] } })
+  await send([file('plan.md')], '读文档')
+  const session = host.sessions.get(host.prompts.at(-1).sessionId)
+  assert.deepEqual(session.allowedTools, ['read_attachment'])
 })
 
 test('文件和提问分开发送时，群 @ 和私聊只读取 QQ 随本条回复传来的指定原件', async t => {

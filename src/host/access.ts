@@ -1,6 +1,6 @@
 import { BotError } from '../core/errors.js'
 import type { AuthorizationService } from '../core/authorization.js'
-import type { BackendSession } from '../core/ports/backend.js'
+import type { BackendSession, ConversationRoute } from '../core/ports/backend.js'
 import type { BotRepository } from '../core/ports/repositories.js'
 import type { HostAgent, HostControlContext } from './interactions.js'
 import { attachmentReadTool } from './dsh-files.js'
@@ -46,7 +46,8 @@ export class HostAccess {
       previous.owner = this
       return
     }
-    if (mode === 'attachment') tools.restrict({ allow: [attachmentReadTool] })
+    if (mode === 'attachment') tools.restrict({ allow: this.workspaceReadable(session.route)
+      ? [attachmentReadTool, workspaceReadTool] : [attachmentReadTool] })
     if (mode === 'workspace') tools.restrict({ allow: [workspaceReadTool] })
     if (mode === 'restricted') tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) })
     const binding: InstalledAccess = { owner: this, mode }
@@ -59,14 +60,21 @@ export class HostAccess {
   }
 
   isWorkspaceSession(agent: HostAgent): boolean {
-    const route = this.store.bindingForSession(agent.id)?.session.route
-    return Boolean(route?.workspaceReading && !route.attachmentReading)
+    return this.workspaceReadable(this.store.bindingForSession(agent.id)?.session.route)
+  }
+
+  private workspaceReadable(route?: ConversationRoute): boolean {
+    if (!route || (!route.workspaceReading && !route.attachmentReading) || route.platform !== 'qq'
+      || route.chatType !== 'direct' || route.executionMode === 'restricted' || !this.workspaceIds.includes(route.workspaceId)) return false
+    const policy = this.auth.policy(route)
+    return Boolean(policy && policy.enabled !== false && (!policy.permissions || policy.permissions.includes('workspace.select')))
   }
 
   workspaceTask(agent: HostAgent | undefined) {
     const task = agent && this.currentTask(agent)
-    if (!task?.session.route.workspaceReading || task.session.route.attachmentReading || task.cancelRequested
-      || !this.workspaceIds.includes(task.session.route.workspaceId)) throw new BotError('WORKSPACE_SCOPE', '只能读取本次任务获准的工作区。')
+    if (!task || task.cancelRequested || !this.workspaceReadable(task.session.route)) {
+      throw new BotError('WORKSPACE_SCOPE', '只能在 QQ 管理员私聊中读取本次任务获准的工作区。')
+    }
     return task
   }
 
@@ -100,15 +108,16 @@ export class HostAccess {
   private denial(agent: HostAgent, execution: Execution): string | undefined {
     try {
       const task = this.currentTask(agent)
+      if (execution.name === workspaceReadTool) {
+        return !task.cancelRequested && this.workspaceReadable(task.session.route) ? undefined : '只能读取本次私聊任务获准的工作区。'
+      }
       if (task.session.route.attachmentReading) {
-        return execution.name === attachmentReadTool ? undefined : '附件阅读会话只允许读取本次附件，不能执行其他工具。'
+        return execution.name === attachmentReadTool ? undefined : '附件只读会话不能执行此操作。'
       }
       if (execution.name === attachmentReadTool) return '只能在附件阅读会话中读取本次附件。'
       if (task.session.route.workspaceReading) {
-        return execution.name === workspaceReadTool && this.workspaceIds.includes(task.session.route.workspaceId) && !task.cancelRequested
-          ? undefined : '此工作区会话只允许读取已授权的项目文件。'
+        return '此工作区会话只允许读取已授权的项目文件。'
       }
-      if (execution.name === workspaceReadTool) return '只能在选定的项目工作区内读取文件。'
       if (task.session.route.executionMode === 'restricted' && !readonlyTools.includes(execution.name as typeof readonlyTools[number])) {
         return '普通用户仅可问答、阅读授权附件和搜索公开网页，不能执行电脑操作。'
       }

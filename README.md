@@ -140,7 +140,7 @@ QQ_REPLY_TTL_MS=240000
 
 管理员名单只从部署配置读取，不提供聊天命令增删。QQ 在本机 `.env` 中设置 `QQ_OWNER_USER_ID` 为主人、`QQ_ADMIN_USER_IDS=用户OpenID1,用户OpenID2` 为额外管理员；额外名单留空时只有主人。微信对应 `WEIXIN_OWNER_USER_ID` 和 `WEIXIN_ADMIN_USER_IDS`；使用 `CHAT_BOT_CHANNELS` 时配置每个渠道账号的 `ownerUserId`、`adminUserIds`。修改后重启实例生效。仓库的 `.env.example` 只保存模板，真实身份名单保存在本机 `.env`。
 
-DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装最终执行守卫。普通文字会话只允许已有的 `web_search` 和 `web_fetch`，附件阅读会话只允许 `read_attachment`。管理员的操作会话触发 DSH 审批时由插件自动同意，宿主沙箱和明确拒绝仍生效。每次工具调用检查当前身份，管理员被撤销后旧操作回合不能继续执行或回传结果。
+DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装最终执行守卫。普通用户的文字会话只允许已有的 `web_search` 和 `web_fetch`。附件会话可以读取本轮文档，拥有工作区权限的 QQ 管理员私聊还可以对照当前项目文件。管理员的操作会话触发 DSH 审批时由插件自动同意，宿主沙箱和明确拒绝仍生效。每次工具调用检查当前身份。
 
 通常无需配置渠道 permissions 数组。若设置，它作为部署权限上限继续生效，公开命令也不能绕过。普通模式内部的 task.read/memory.read 用于接收本人结果和读取可见资料；系统命令是否开放另由命令 access 决定。
 
@@ -191,7 +191,7 @@ QQ 主人或 Bot 管理员可以在机器人私聊中使用以下工作区命令
 
 默认工作区来自 `CHAT_BOT_WORKSPACE_ID`，可在本机 `.env` 的 `CHAT_BOT_WORKSPACE_IDS` 中追加其他已登记的 ID，使用逗号分隔。宿主启动时读取配置。配置了渠道 `permissions` 上限时，这组命令需要 `workspace.select`，改名另需 `workspace.rename`，摘要另需 `workspace.summary` 和 `task.read`，主人查看原生会话标题还需 `workspace.summary.native`。
 
-选择按 QQ 账号、私聊及发送者保存，重启后仍然有效。每个工作区保留独立的会话、记忆和文件范围。额外工作区的项目问答只开放 `read_workspace_file`，可读取 README、package.json 等工作区内的可见文本文件。群聊继续使用默认工作区。`/new` 会在当前工作区开启新会话。
+选择按 QQ 账号、私聊及发送者保存。DSH 重启后，下一条提问会恢复原会话并重新安装工具权限。每个工作区保留独立的会话、记忆和文件范围。额外工作区的项目问答通过 `read_workspace_file` 读取 README、package.json 等项目文本。群聊使用默认工作区。`/new` 会在当前工作区开启新会话。
 
 默认除 `/new` 外，下表命令均限 Bot 管理员；可通过命令 access 逐条开放或收紧。命令只对当前工作区、机器人、聊天及成员范围生效，每次重新检查身份与归属。任务 ID 可以使用 `/status` 显示的 12 位末尾标识或完整请求 ID；省略时定位当前范围中本人最近任务。管理员不能直接控制他人的任务。
 
@@ -245,6 +245,8 @@ import { createWeixinAdapter, type WeixinClient } from 'dsh-chat-bot/weixin'
 
 在 DSH 插件模式下，QQ 私聊直接发送 Word（`.doc`、`.docx`）、TXT、Markdown 或带文字层的 PDF 原文件，即可收到中文摘要。文件随消息带有问题时，机器人按问题阅读。也可以先发文件，然后在原文件消息上选择「回复」，再发「这份纪要里谁负责演示，截止时间是哪天？」。
 
+要把文档和项目一起核对，主人或 Bot 管理员可以在私聊发 `/ws use dsh-chat-bot`，发送需求文档，然后引用原文件问「请对照 README.md 和 src/commands/session.ts，逐项列出实现情况和依据」。DSH 可以在同一轮读取引用的附件和当前工作区中的可见文本。省略切换时使用私聊当前的工作区。
+
 在已经授权的测试群里，先发送文件，长按或右键那条文件消息并选择「回复」，从 @ 名单选中机器人，写好问题后发送。QQ 会在支持的引用消息中附上原文件。若客户端支持在同一条群 @ 消息中附文件，也可直接发送。
 
 DSH 默认使用 Bot 本地文件存储和 `read_attachment` 工具。QQ 在核对账号和聊天权限后下载本条消息的附件，给模型的清单仅包含托管文件 ID、名称、格式和大小。Word 提取正文，TXT 和 Markdown 支持 UTF-8、带 BOM 的 UTF-16 和常见中文 GBK/GB18030 编码。长正文可按字符位置续读，PDF 可按页读取。遇到损坏、加密或没有文字的文档会提示具体情况。
@@ -263,7 +265,7 @@ DSH 默认使用 Bot 本地文件存储和 `read_attachment` 工具。QQ 在核�
 
 QQ 适配器把本条消息的文件名、类型和延迟下载函数放在 `Delivery.incomingFiles` 中。核心校验授权和整组文件的数量、大小，再接收文件并生成 `FileRef`。其他渠道也可在监听启动后调用 `context.files.receive`，传入消息身份和字节流，将返回的 `FileRef` 放进 `message.attachments`。带文件的消息作为普通任务提交。
 
-普通用户默认可通过 `file.write` 和 `file.read` 接收并读取自己的授权附件。可选渠道 `permissions` 数组作为权限上限。内置附件阅读在独立的只读会话中运行，群聊按发送者隔离。该会话对所有角色只开放 `read_attachment`，工具每次校验当前任务和附件归属。`/status`、`/stop`、`/result` 可在原聊天定位本人附件任务，执行仍受各命令的权限配置约束。
+普通用户默认可通过 `file.write` 和 `file.read` 接收并读取自己的授权附件。内置附件阅读在独立的只读会话中运行，群聊按发送者隔离。`read_attachment` 每次校验当前任务和附件归属。在 QQ 管理员私聊里，`read_workspace_file` 同时可用。若配置渠道 `permissions` 上限，还需包含 `workspace.select` 才能读取项目。`/status`、`/stop`、`/result` 可在原聊天定位本人附件任务，执行仍受各命令的权限配置约束。
 
 文件绑定逻辑 Bot、工作区、平台、账号、聊天/话题及所有者，群聊不自动向其他成员开放文件接口；输出还必须属于原请求。发到群里的文件依照平台规则对群成员可见，托管授权不控制已发送副本。此检查只约束托管文件接口，DSH 工作区内的系统文件访问仍由宿主工具与运行环境控制。不同 Session 不构成操作系统文件隔离。
 

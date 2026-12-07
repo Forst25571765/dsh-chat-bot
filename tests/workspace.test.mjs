@@ -179,6 +179,48 @@ test('私聊选择不外溢到群或其他人，拒绝未授权项目并隔离�
   assert.equal(host.creates.at(-1).workspaceId, 'w1')
 })
 
+test('QQ 私聊在宿主重启后恢复原项目会话并重新安装工具限制', async t => {
+  const { bot, host, send } = workspaceBot(t)
+  await send('/ws use w2')
+  await send('重启前')
+  const id = host.prompts.at(-1).sessionId
+  const session = host.sessions.get(id)
+  const diskAgent = session.agent
+  bot.restart()
+  session.agent = undefined
+  session.allowedTools = undefined
+  let resumes = 0
+  host.resolveAgent = async requested => {
+    assert.equal(requested, id)
+    resumes++
+    session.agent = { ...diskAgent }
+    return { agent: session.agent }
+  }
+  const state = host.state.bind(host)
+  host.state = async (request, signal) => ({ ...await state(request, signal), active: !!host.agents.get(request.sessionId) })
+  const previous = bot.store.getTask(host.prompts.at(-1).requestId)
+  bot.store.saveTask({ ...previous, phase: 'submitted', outcome: undefined })
+  const signal = AbortSignal.timeout(1000)
+  assert.equal(await bot.gateway.isSessionBusy(previous.session, signal), false)
+  const recovered = await bot.gateway.getTask({ workspaceId: 'w2', sessionId: id, runId: previous.requestId }, signal)
+  assert.equal(recovered.state, 'completed')
+  assert.equal(resumes, 0)
+  assert.equal(await send('重启后的问题'), '完成')
+  assert.equal(host.prompts.at(-1).sessionId, id)
+  assert.deepEqual(session.allowedTools, ['read_workspace_file'])
+  assert.equal(resumes, 1)
+  assert.equal(host.creates.length, 1)
+  assert.equal(await send('继续'), '完成')
+  assert.equal(resumes, 1)
+
+  session.agent = undefined
+  host.resolveAgent = async () => ({ error: { code: 'session/writer-held' } })
+  const prompts = host.prompts.length
+  assert.match(await send('宿主无法恢复时'), /会话.*占用/)
+  assert.equal(host.prompts.length, prompts)
+  assert.equal(host.creates.length, 1)
+})
+
 test('解析部署的额外工作区，拒绝通配符', () => {
   assert.deepEqual(readCoreBotConfig({ CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_WORKSPACE_IDS: 'w2, w2 w3' }).workspaceIds, ['w2', 'w3'])
   assert.throws(() => readCoreBotConfig({ CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_WORKSPACE_IDS: '*' }))

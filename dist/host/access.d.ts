@@ -25,6 +25,7 @@ export declare class HostAccess {
     prepare(session: BackendSession): void;
     isAttachmentSession(agent: HostAgent): boolean;
     isWorkspaceSession(agent: HostAgent): boolean;
+    private workspaceReadable;
     workspaceTask(agent: HostAgent | undefined): import("../core/ports/repositories.js").TaskRecord;
     attachment(agent: HostAgent | undefined, fileId: string): {
         task: import("../core/ports/repositories.js").TaskRecord;

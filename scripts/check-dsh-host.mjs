@@ -94,7 +94,9 @@ class Adapter extends LlmAdapter {
       }
       const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
       try {
-        assert.deepEqual(tools.schemas(agent, toolSet).map(schema => schema.name), [tool])
+        const withProject = input === 'native-read-word'
+        const expected = withProject ? ['read_attachment', 'read_workspace_file'] : [tool]
+        assert.deepEqual(tools.schemas(agent, toolSet).map(schema => schema.name).sort(), expected)
         const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
           { type: 'tool-call', id: 'native-read', name: tool, arguments: JSON.stringify(args) },
           { type: 'tool-call', id: 'native-denied', name: 'bot_smoke_operation', arguments: '{}' },
@@ -103,6 +105,13 @@ class Adapter extends LlmAdapter {
         assert.equal(read.result.isError, false, JSON.stringify(read.result.content))
         assert.equal(denied.result.isError, true)
         text = read.result.content.find(block => block.type === 'text').text
+        if (withProject) {
+          const project = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
+            { type: 'tool-call', id: 'native-project-read', name: 'read_workspace_file', arguments: JSON.stringify({ path: 'README.md' }) },
+          ] })
+          assert.equal(project.results[0].result.isError, false)
+          text += '\n' + project.results[0].result.content.find(block => block.type === 'text').text
+        }
       } finally { toolSet.dispose() }
     }
     if (input === 'approval-smoke-input') {
@@ -429,6 +438,7 @@ try {
       async *open() { yield readFileSync(join(repo, 'tests/fixtures/qq-document.docx')) },
     }])
     assert.match(wordReply, /课程验收代号是青竹四七/)
+    assert.match(wordReply, /project-file-only-marker/)
     const previousCalls = operationCalls
     await receiveAttachmentMessage({ message: { ...message, attachments: [file] }, reply: async text => attachmentReplies.push(text) })
     assert.match(attachmentReplies[0], new RegExp(nativeReadMarker))

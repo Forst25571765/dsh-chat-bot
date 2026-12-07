@@ -46,7 +46,7 @@ export class AuthorizationService {
 
   identities(): readonly ChannelIdentity[] { return this.policies().map(policy => ({ platform: policy.platform, accountId: policy.accountId })) }
 
-  policy(message: ChatMessage): ChannelAccessPolicy | undefined {
+  policy(message: Pick<ChatMessage, 'platform' | 'botId'>): ChannelAccessPolicy | undefined {
     return this.policies().find(policy => policy.platform === message.platform && policy.accountId === message.botId)
   }
 

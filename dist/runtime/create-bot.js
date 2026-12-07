@@ -130,8 +130,11 @@ export async function startDshBot(config, deployments, host, signal, log, option
         const integration = { host, interactions };
         const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles);
         bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore });
-        access = integration.access = new HostAccess(host, store, bot.auth, config.workspaceIds);
-        if (config.workspaceIds?.length) {
+        const workspaceIds = new Set(config.workspaceIds);
+        if (host.tools?.register && bindings.some(binding => binding.platform === 'qq'))
+            workspaceIds.add(config.workspaceId);
+        access = integration.access = new HostAccess(host, store, bot.auth, [...workspaceIds]);
+        if (workspaceIds.size) {
             if (!host.tools?.register)
                 throw new BotError('WORKSPACE_FILES', '额外工作区需要 DSH 工具注册服务。');
             disposeWorkspaceReader = registerWorkspaceReader({ register: host.tools.register.bind(host.tools) }, access, host.workspaceRegistry);

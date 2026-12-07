@@ -1,6 +1,6 @@
 import type { BackendRepository } from '../core/ports/repositories.js';
 import type { DshCreateSessionRequest, DshGateway, DshInteractionResponse, DshSession, DshSubmitTaskRequest, DshTaskOutcome, DshTaskRef, DshTaskSnapshot } from './dsh-gateway.js';
-import type { HostControlContext, HostInteractions } from './interactions.js';
+import type { HostAgent, HostControlContext, HostInteractions } from './interactions.js';
 import type { DshFileBridge } from './dsh-files.js';
 import type { HostAccess } from './access.js';
 export interface HostEvent {
@@ -22,6 +22,13 @@ export interface HostState {
 }
 /** 0.2.2-rc.5 中实际使用的宿主服务切面；不加载另一份宿主或模型 SDK。 */
 export interface HostSessionController {
+    resolveAgent?(sessionId: string): Promise<{
+        readonly agent: HostAgent;
+    } | {
+        readonly error: {
+            readonly code: string;
+        };
+    }>;
     list?(request: Record<string, never>, signal: AbortSignal): Promise<{
         readonly items: readonly {
             readonly sessionId: string;
@@ -131,6 +138,9 @@ export declare class DshHostGateway implements DshGateway {
         readOnDemand: true | undefined;
     };
     private assertWorkspace;
+    /** 返回是否从磁盘恢复了 Agent，调用方据此刷新宿主的队列快照。 */
+    private prepareAccess;
+    private sessionState;
     createSession(request: DshCreateSessionRequest, signal: AbortSignal): Promise<DshSession>;
     submitTask(request: DshSubmitTaskRequest, signal: AbortSignal): Promise<DshTaskRef>;
     private ref;

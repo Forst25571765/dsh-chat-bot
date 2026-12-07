@@ -86,6 +86,43 @@ export class DshHostGateway {
         }
         return workspace;
     }
+    /** 返回是否从磁盘恢复了 Agent，调用方据此刷新宿主的队列快照。 */
+    async prepareAccess(session, signal) {
+        const integration = this.integration;
+        if (!integration?.access)
+            return false;
+        const { sessionId } = session;
+        const needsResume = !integration.host.agents.get(sessionId);
+        if (needsResume) {
+            // state() 可以从磁盘读取。安装工具守卫需要恢复同一个 Agent，不能新建替代会话。
+            if (!this.controller.resolveAgent)
+                throw new BotError('SESSION_RESUME', '当前 DSH 无法恢复已有会话。');
+            const resolved = await abortable(this.controller.resolveAgent(sessionId), signal);
+            signal.throwIfAborted();
+            if ('error' in resolved) {
+                if (['session/agent-busy', 'session/writer-held'].includes(resolved.error.code)) {
+                    throw new BotError('SESSION_BUSY', '原会话正被占用，请稍后重试。');
+                }
+                throw new BotError('SESSION_RESUME', '原会话恢复失败，请在 DSH 中检查该会话。');
+            }
+            if (resolved.agent.id !== sessionId || integration.host.agents.get(sessionId) !== resolved.agent) {
+                throw new BotError('SESSION_RESUME', 'DSH 未恢复指定的原会话。');
+            }
+            this.assertWorkspace(session.route.workspaceId, sessionId);
+        }
+        integration.access.prepare(session);
+        return needsResume;
+    }
+    async sessionState(session, signal, forSubmission = false) {
+        const target = { sessionId: session.sessionId };
+        const state = await this.controller.state(target, signal);
+        // 查询历史或检查空闲状态可以使用磁盘快照，不能把中断的旧回合误唤醒。
+        if (!forSubmission && !state.active && !state.running && !this.integration?.host.agents.get(session.sessionId))
+            return state;
+        if (await this.prepareAccess(session, signal))
+            return this.controller.state(target, signal);
+        return state;
+    }
     async createSession(request, signal) {
         signal.throwIfAborted();
         if ((request.route.executionMode === 'restricted' || request.route.attachmentReading || request.route.workspaceReading) && !this.integration?.access) {
@@ -98,7 +135,7 @@ export class DshHostGateway {
         }), signal);
         this.assertWorkspace(request.route.workspaceId, created.sessionId);
         const session = { sessionId: created.sessionId, route: request.route, presetId: created.agentPreset };
-        this.integration?.access?.prepare(session);
+        await this.prepareAccess(session, signal);
         return session;
     }
     async submitTask(request, signal) {
@@ -151,8 +188,7 @@ export class DshHostGateway {
                 throw new BotError('SESSION_BUSY', '当前会话仍有任务运行或等待交互，请先在 DSH 界面处理。');
             }
         }
-        const state = await this.controller.state({ sessionId: session.sessionId }, signal);
-        this.integration?.access?.prepare(session);
+        const state = await this.sessionState(session, signal, true);
         if (state.running || state.pendingInput.length || hasQueuedWork(state)) {
             throw new BotError('SESSION_BUSY', '当前会话仍有任务运行或等待交互，请先在 DSH 界面处理。');
         }
@@ -230,8 +266,7 @@ export class DshHostGateway {
         if ((record.session.route.executionMode === 'restricted' || record.session.route.attachmentReading || record.session.route.workspaceReading) && !this.integration?.access) {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', '受限任务缺少执行守卫，已停止恢复。');
         }
-        const state = await this.controller.state({ sessionId: task.sessionId }, signal);
-        this.integration?.access?.prepare(record.session);
+        const state = await this.sessionState(record.session, signal);
         const events = await this.eventsAfter(task.sessionId, record.afterSeq, state.cursor, signal);
         let currentTurn;
         let ownTurn = record.turn;
@@ -325,8 +360,7 @@ export class DshHostGateway {
     }
     async isSessionBusy(session, signal) {
         this.assertWorkspace(session.route.workspaceId, session.sessionId);
-        const state = await this.controller.state({ sessionId: session.sessionId }, signal);
-        this.integration?.access?.prepare(session);
+        const state = await this.sessionState(session, signal);
         return state.running || hasQueuedWork(state) || !!state.pendingInput.length
             || this.store.pendingTasksForSession(session.sessionId).some(task => !!this.integration?.interactions.pendingFor(task.requestId).length);
     }
