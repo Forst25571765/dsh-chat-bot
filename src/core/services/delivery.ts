@@ -45,7 +45,8 @@ export class DeliveryService {
           return store.enqueueOutbox({ ...base, id: id + ':unavailable', kind: 'notice',
             text: '任务需要补充信息，但当前聊天无法提交补充回答。' })
         }
-        const instruction = interaction.kind === 'approval'
+        const editing = store.getInteraction(interaction.interactionId)?.workspaceEdit
+        const instruction = editing ? '在当前私聊回复「确认」写入，或回复「取消」放弃。' : interaction.kind === 'approval'
           ? '当前 Bot 不提供手动审批入口，请检查后端审批配置。'
           : `回答：${this.options.commandLink('interaction.input', interaction.interactionId + ' 回答内容')}\n多个问题请用 JSON 对象按问题 ID 回答。`
         return store.enqueueOutbox({

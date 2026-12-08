@@ -7,7 +7,7 @@ export interface ConversationRoute extends Pick<ChatMessage, 'platform' | 'botId
     readonly memberId?: string;
     /** 缺省为管理员操作路线；受限会话使用独立绑定键。 */
     readonly executionMode?: 'restricted';
-    /** 已授权的额外工作区使用独立的只读工具会话。 */
+    /** 额外工作区的专用会话。可读项目文件，获准的 QQ 管理员文字私聊还可确认编辑。 */
     readonly workspaceReading?: true;
     /** 托管附件在单独的只读会话中按需读取。 */
     readonly attachmentReading?: true;

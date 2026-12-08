@@ -1,7 +1,7 @@
 import { BotError } from './errors.js';
 export const basicPermissions = Object.freeze(['help.read', 'chat.submit', 'session.reset', 'task.read', 'task.stop',
     'interaction.answer', 'memory.read', 'memory.write', 'memory.delete',
-    'workspace.rename', 'workspace.summary', 'workspace.summary.native']);
+    'workspace.rename', 'workspace.summary', 'workspace.summary.native', 'workspace.edit']);
 const ordinaryPermissions = new Set(['chat.submit', 'session.reset', 'task.read', 'memory.read', 'file.read', 'file.write']);
 const messageScope = (message) => JSON.stringify([message.platform, message.botId, message.chatType,
     message.chatId, message.threadId ?? '', message.senderId, message.messageId]);
@@ -72,7 +72,7 @@ export class AuthorizationService {
     }
     require(message, permission, source) {
         const actor = this.authorize(message, source);
-        if (['workspace.select', 'workspace.rename', 'workspace.summary', 'workspace.summary.native'].includes(permission)
+        if (['workspace.select', 'workspace.rename', 'workspace.summary', 'workspace.summary.native', 'workspace.edit'].includes(permission)
             && (!actor.administrator || message.platform !== 'qq' || message.chatType !== 'direct')) {
             throw new BotError('WORKSPACE_SCOPE', '请在 QQ 管理员私聊中使用工作区命令。');
         }

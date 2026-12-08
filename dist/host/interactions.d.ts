@@ -25,6 +25,8 @@ interface HostQuestionWaiter {
 }
 export interface HostControlContext {
     get?(name: string): unknown;
+    emit?(name: string, ...args: unknown[]): unknown;
+    waterfall?(name: string, ...args: unknown[]): Promise<unknown>;
     readonly workspaceController?: HostWorkspaceController;
     readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<TextToolRegistry>;
     readonly agents: {
@@ -51,6 +53,7 @@ export declare class HostInteractions {
     private readonly disposers;
     constructor(ctx: HostControlContext, store: InteractionRepository, lifetime: AbortSignal, timeoutMs?: number, canInteract?: (task: TaskRecord) => boolean, canAnswer?: (task: TaskRecord) => boolean);
     private taskFor;
+    confirmWorkspaceEdit(agent: HostAgent, prompt: string, signal: AbortSignal): Promise<boolean>;
     private capture;
     private unavailableInput;
     pendingFor(taskId: string): InteractionRecord[];

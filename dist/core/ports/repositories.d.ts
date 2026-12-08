@@ -51,6 +51,8 @@ export interface InteractionRecord {
     readonly expiresAt: number;
     readonly state: 'pending' | 'answered' | 'expired' | 'cancelled' | 'lost';
     readonly questions?: readonly InputQuestion[];
+    /** 由工作区编辑工具创建的确认，允许在原私聊用“确认”或“取消”回答。 */
+    readonly workspaceEdit?: true;
     readonly responseRequestId?: string;
     readonly hostCallId?: string;
 }

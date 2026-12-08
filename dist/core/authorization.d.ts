@@ -1,7 +1,7 @@
 import type { AuthorizedContext, ChannelAccessPolicy, ChannelIdentity, ChatMessage } from './contracts.js';
 import type { TaskRecord } from './ports/repositories.js';
 import type { CommandPolicy } from './commands/registry.js';
-export declare const basicPermissions: readonly ["help.read", "chat.submit", "session.reset", "task.read", "task.stop", "interaction.answer", "memory.read", "memory.write", "memory.delete", "workspace.rename", "workspace.summary", "workspace.summary.native"];
+export declare const basicPermissions: readonly ["help.read", "chat.submit", "session.reset", "task.read", "task.stop", "interaction.answer", "memory.read", "memory.write", "memory.delete", "workspace.rename", "workspace.summary", "workspace.summary.native", "workspace.edit"];
 /** 来源账号与业务操作分开校验；管理员身份只来自渠道配置。 */
 export declare class AuthorizationService {
     readonly botId: string;
