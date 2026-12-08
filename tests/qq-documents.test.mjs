@@ -220,9 +220,8 @@ test('QQ 管理员私聊在同一回合读取引用文档和当前项目，群�
   await send([], '群里的问题', { type: 'GROUP_AT_MESSAGE_CREATE', event: quote })
   await send([], '普通用户的问题', { sender: 'bob', event: quote })
   assert.equal(check.length, 4)
-  assert.deepEqual(check.map(r => r.allowed), [
-    ['read_attachment', 'read_workspace_file'], ['read_attachment', 'read_workspace_file'], ['read_attachment'], ['read_attachment'],
-  ])
+  const privateTools = ['list_workspace_files', 'read_attachment', 'read_workspace_file', 'search_workspace_files']
+  assert.deepEqual(check.map(r => r.allowed), [privateTools, privateTools, ['read_attachment'], ['read_attachment']])
   assert.match(check[0].project, /README marker w1/)
   assert.match(check[1].project, /README marker w2/)
   assert.deepEqual(check.slice(2).map(r => r.project), ['WORKSPACE_SCOPE', 'WORKSPACE_SCOPE'])

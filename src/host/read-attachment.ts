@@ -7,20 +7,11 @@ import type { FileService } from '../core/services/files.js'
 import type { HostAccess } from './access.js'
 import { attachmentReadTool } from './dsh-files.js'
 import { object } from './dsh-host-gateway.js'
-import type { HostAgent } from './interactions.js'
+import type { TextToolRegistry } from './tool-registry.js'
 import { textWindow } from './attachment-text.js'
 import type { FileDescriptor } from '../core/ports/files.js'
 
-export interface AttachmentToolRegistry {
-  register(definition: {
-    readonly name: string
-    readonly description: string
-    readonly parameters: Record<string, unknown>
-    readonly output: { readonly schema: { readonly type: 'string' };
-      render(args: unknown, value: string): { type: 'text'; text: string }[] }
-    execute(args: unknown, context: { readonly agent?: HostAgent; readonly signal: AbortSignal }): Promise<string>
-  }, options: { when(context: { readonly agent: HostAgent }): boolean }): () => void
-}
+export type { TextToolRegistry as AttachmentToolRegistry } from './tool-registry.js'
 
 async function wordWindow(bytes: Buffer, offset: number, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted()
@@ -100,7 +91,7 @@ async function documentWindow(bytes: Buffer, file: FileDescriptor, page: number,
   return { title: content.title, text: textWindow(content.text, offset) }
 }
 
-export function registerAttachmentReader(tools: AttachmentToolRegistry, access: HostAccess, files: Pick<FileService, 'open'>): () => void {
+export function registerAttachmentReader(tools: TextToolRegistry, access: HostAccess, files: Pick<FileService, 'open'>): () => void {
   return tools.register({
     name: attachmentReadTool,
     description: '读取当前任务清单中的授权附件。支持 Word 正文、TXT、Markdown 和文字 PDF。PDF 可指定页码，长正文按返回的 offset 继续读。',

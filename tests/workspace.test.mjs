@@ -152,7 +152,7 @@ test('私聊只列出可用工作区，切换后使用所选项目并在重启�
   const project = host.prompts.at(-1).sessionId
   assert.equal(host.creates.at(-1).workspaceId, 'w2')
   assert.notEqual(project, original)
-  assert.deepEqual(host.sessions.get(project).allowedTools, ['read_workspace_file'])
+  assert.deepEqual([...host.sessions.get(project).allowedTools].sort(), ['list_workspace_files', 'read_workspace_file', 'search_workspace_files'])
   bot.restart()
   await send('继续上个问题')
   assert.equal(host.prompts.at(-1).sessionId, project)
@@ -207,7 +207,7 @@ test('QQ 私聊在宿主重启后恢复原项目会话并重新安装工具限�
   assert.equal(resumes, 0)
   assert.equal(await send('重启后的问题'), '完成')
   assert.equal(host.prompts.at(-1).sessionId, id)
-  assert.deepEqual(session.allowedTools, ['read_workspace_file'])
+  assert.deepEqual([...session.allowedTools].sort(), ['list_workspace_files', 'read_workspace_file', 'search_workspace_files'])
   assert.equal(resumes, 1)
   assert.equal(host.creates.length, 1)
   assert.equal(await send('继续'), '完成')

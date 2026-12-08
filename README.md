@@ -191,7 +191,9 @@ QQ 主人或 Bot 管理员可以在机器人私聊中使用以下工作区命令
 
 默认工作区来自 `CHAT_BOT_WORKSPACE_ID`，可在本机 `.env` 的 `CHAT_BOT_WORKSPACE_IDS` 中追加其他已登记的 ID，使用逗号分隔。宿主启动时读取配置。配置了渠道 `permissions` 上限时，这组命令需要 `workspace.select`，改名另需 `workspace.rename`，摘要另需 `workspace.summary` 和 `task.read`，主人查看原生会话标题还需 `workspace.summary.native`。
 
-选择按 QQ 账号、私聊及发送者保存。DSH 重启后，下一条提问会恢复原会话并重新安装工具权限。每个工作区保留独立的会话、记忆和文件范围。额外工作区的项目问答通过 `read_workspace_file` 读取 README、package.json 等项目文本。群聊使用默认工作区。`/new` 会在当前工作区开启新会话。
+选择按 QQ 账号、私聊及发送者保存。DSH 重启后，下一条提问会恢复原会话并重新安装工具权限。每个工作区保留独立的会话、记忆和文件范围。群聊使用默认工作区。`/new` 会在当前工作区开启新会话。
+
+主人或 Bot 管理员选好工作区后，可以直接在 QQ 私聊问「这个项目有哪些目录？」或「我只发一张图时，默认给模型的问题写在哪里？请给出文件和行号」。DSH 可用 `list_workspace_files` 列目录，用 `search_workspace_files` 按文件路径或正文关键词查找，再用 `read_workspace_file` 核对上下文。正文命中带相对路径和从 1 开始的行号。列目录和搜索遵守项目及子目录的 `.gitignore`，跳过隐藏项、依赖目录和符号链接。搜索结果过多时，可以让它只搜 `src`、`tests` 或某个文件。
 
 默认除 `/new` 外，下表命令均限 Bot 管理员；可通过命令 access 逐条开放或收紧。命令只对当前工作区、机器人、聊天及成员范围生效，每次重新检查身份与归属。任务 ID 可以使用 `/status` 显示的 12 位末尾标识或完整请求 ID；省略时定位当前范围中本人最近任务。管理员不能直接控制他人的任务。
 

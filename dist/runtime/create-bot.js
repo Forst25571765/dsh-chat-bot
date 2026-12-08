@@ -8,7 +8,7 @@ import { errorLabel } from '../core/ports/logging.js';
 import { attachmentReadBridge } from '../host/dsh-files.js';
 import { HostAccess } from '../host/access.js';
 import { registerAttachmentReader } from '../host/read-attachment.js';
-import { registerWorkspaceReader } from '../host/read-workspace.js';
+import { registerWorkspaceTools } from '../host/read-workspace.js';
 import { createCommandRegistry } from '../commands/index.js';
 import { BotStore } from '../storage/bot-store.js';
 import { LocalFileStore } from '../storage/file-store.js';
@@ -77,7 +77,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
     let interactions;
     let access;
     let disposeReader;
-    let disposeWorkspaceReader;
+    let disposeWorkspaceTools;
     let fileSweep;
     try {
         const toolRegistry = !options.dshFiles && host.tools?.register ? { register: host.tools.register.bind(host.tools) } : undefined;
@@ -136,7 +136,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
         if (workspaceIds.size) {
             if (!host.tools?.register)
                 throw new BotError('WORKSPACE_FILES', '额外工作区需要 DSH 工具注册服务。');
-            disposeWorkspaceReader = registerWorkspaceReader({ register: host.tools.register.bind(host.tools) }, access, host.workspaceRegistry);
+            disposeWorkspaceTools = registerWorkspaceTools({ register: host.tools.register.bind(host.tools) }, access, host.workspaceRegistry);
         }
         integration.files = bot.application.services.files;
         if (toolRegistry)
@@ -148,7 +148,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
         local.abort();
         clearInterval(fileSweep);
         disposeReader?.();
-        disposeWorkspaceReader?.();
+        disposeWorkspaceTools?.();
         access?.close();
         interactions?.close();
         store.close();

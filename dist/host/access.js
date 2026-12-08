@@ -1,6 +1,6 @@
 import { BotError } from '../core/errors.js';
 import { attachmentReadTool } from './dsh-files.js';
-import { workspaceReadTool } from './read-workspace.js';
+import { workspaceToolNames } from './read-workspace.js';
 const readonlyTools = ['web_search', 'web_fetch'];
 const installed = new WeakMap();
 /** 固定版本 DSH 的作用域限制和最终执行守卫；不依靠模型识别用户角色。 */
@@ -40,9 +40,9 @@ export class HostAccess {
         }
         if (mode === 'attachment')
             tools.restrict({ allow: this.workspaceReadable(session.route)
-                    ? [attachmentReadTool, workspaceReadTool] : [attachmentReadTool] });
+                    ? [attachmentReadTool, ...workspaceToolNames] : [attachmentReadTool] });
         if (mode === 'workspace')
-            tools.restrict({ allow: [workspaceReadTool] });
+            tools.restrict({ allow: workspaceToolNames });
         if (mode === 'restricted')
             tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) });
         const binding = { owner: this, mode };
@@ -56,7 +56,7 @@ export class HostAccess {
         return this.workspaceReadable(this.store.bindingForSession(agent.id)?.session.route);
     }
     workspaceReadable(route) {
-        if (!route || (!route.workspaceReading && !route.attachmentReading) || route.platform !== 'qq'
+        if (!route || route.platform !== 'qq'
             || route.chatType !== 'direct' || route.executionMode === 'restricted' || !this.workspaceIds.includes(route.workspaceId))
             return false;
         const policy = this.auth.policy(route);
@@ -97,7 +97,7 @@ export class HostAccess {
     denial(agent, execution) {
         try {
             const task = this.currentTask(agent);
-            if (execution.name === workspaceReadTool) {
+            if (workspaceToolNames.includes(execution.name)) {
                 return !task.cancelRequested && this.workspaceReadable(task.session.route) ? undefined : '只能读取本次私聊任务获准的工作区。';
             }
             if (task.session.route.attachmentReading) {
