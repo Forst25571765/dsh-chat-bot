@@ -4,7 +4,7 @@ import type { BackendSession, ConversationRoute } from '../core/ports/backend.js
 import type { BotRepository } from '../core/ports/repositories.js'
 import type { HostAgent, HostControlContext } from './interactions.js'
 import { attachmentReadTool } from './dsh-files.js'
-import { workspaceReadTool } from './read-workspace.js'
+import { workspaceToolNames } from './read-workspace.js'
 
 interface Execution { readonly name: string; readonly agent?: HostAgent }
 export interface HostScopedTools {
@@ -47,8 +47,8 @@ export class HostAccess {
       return
     }
     if (mode === 'attachment') tools.restrict({ allow: this.workspaceReadable(session.route)
-      ? [attachmentReadTool, workspaceReadTool] : [attachmentReadTool] })
-    if (mode === 'workspace') tools.restrict({ allow: [workspaceReadTool] })
+      ? [attachmentReadTool, ...workspaceToolNames] : [attachmentReadTool] })
+    if (mode === 'workspace') tools.restrict({ allow: workspaceToolNames })
     if (mode === 'restricted') tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) })
     const binding: InstalledAccess = { owner: this, mode }
     installed.set(agent, binding)
@@ -64,7 +64,7 @@ export class HostAccess {
   }
 
   private workspaceReadable(route?: ConversationRoute): boolean {
-    if (!route || (!route.workspaceReading && !route.attachmentReading) || route.platform !== 'qq'
+    if (!route || route.platform !== 'qq'
       || route.chatType !== 'direct' || route.executionMode === 'restricted' || !this.workspaceIds.includes(route.workspaceId)) return false
     const policy = this.auth.policy(route)
     return Boolean(policy && policy.enabled !== false && (!policy.permissions || policy.permissions.includes('workspace.select')))
@@ -108,7 +108,7 @@ export class HostAccess {
   private denial(agent: HostAgent, execution: Execution): string | undefined {
     try {
       const task = this.currentTask(agent)
-      if (execution.name === workspaceReadTool) {
+      if (workspaceToolNames.includes(execution.name)) {
         return !task.cancelRequested && this.workspaceReadable(task.session.route) ? undefined : '只能读取本次私聊任务获准的工作区。'
       }
       if (task.session.route.attachmentReading) {

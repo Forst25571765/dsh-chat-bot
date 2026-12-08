@@ -17,7 +17,7 @@ import { attachmentReadBridge, type DshFileBridge } from '../host/dsh-files.js'
 export type { DshFileBridge } from '../host/dsh-files.js'
 import { HostAccess } from '../host/access.js'
 import { registerAttachmentReader } from '../host/read-attachment.js'
-import { registerWorkspaceReader } from '../host/read-workspace.js'
+import { registerWorkspaceTools } from '../host/read-workspace.js'
 import { createCommandRegistry } from '../commands/index.js'
 import { BotStore } from '../storage/bot-store.js'
 import { LocalFileStore } from '../storage/file-store.js'
@@ -94,7 +94,7 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
   let interactions: HostInteractions | undefined
   let access: HostAccess | undefined
   let disposeReader: (() => void) | undefined
-  let disposeWorkspaceReader: (() => void) | undefined
+  let disposeWorkspaceTools: (() => void) | undefined
   let fileSweep: ReturnType<typeof setInterval> | undefined
   try {
     const toolRegistry = !options.dshFiles && host.tools?.register ? { register: host.tools.register.bind(host.tools) } : undefined
@@ -143,7 +143,7 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     access = integration.access = new HostAccess(host, store, bot.auth, [...workspaceIds])
     if (workspaceIds.size) {
       if (!host.tools?.register) throw new BotError('WORKSPACE_FILES', '额外工作区需要 DSH 工具注册服务。')
-      disposeWorkspaceReader = registerWorkspaceReader({ register: host.tools.register.bind(host.tools) }, access, host.workspaceRegistry)
+      disposeWorkspaceTools = registerWorkspaceTools({ register: host.tools.register.bind(host.tools) }, access, host.workspaceRegistry)
     }
     integration.files = bot.application.services.files
     if (toolRegistry) disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files)
@@ -153,7 +153,7 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     local.abort()
     clearInterval(fileSweep)
     disposeReader?.()
-    disposeWorkspaceReader?.()
+    disposeWorkspaceTools?.()
     access?.close()
     interactions?.close()
     store.close()

@@ -5,7 +5,7 @@ import { inputUnavailableText } from '../core/services/interaction.js'
 import type { DshInteractionResponse } from './dsh-gateway.js'
 import { object, type HostEvent, type HostWorkspaceController } from './dsh-host-gateway.js'
 import type { HostScopedTools } from './access.js'
-import type { AttachmentToolRegistry } from './read-attachment.js'
+import type { TextToolRegistry } from './tool-registry.js'
 
 export interface HostAgent {
   readonly id: string
@@ -26,7 +26,7 @@ interface HostQuestionWaiter {
 export interface HostControlContext {
   get?(name: string): unknown
   readonly workspaceController?: HostWorkspaceController
-  readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<AttachmentToolRegistry>
+  readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<TextToolRegistry>
   readonly agents: {
     get(id: string): HostAgent | undefined
     turnBoundaryOf(session: HostAgent['session']): { readonly openTurnStartSeq: number | null; readonly lastTurn: number }

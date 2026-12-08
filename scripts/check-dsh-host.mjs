@@ -86,6 +86,19 @@ class Adapter extends LlmAdapter {
         visible: ctx.tools.get('bot_smoke_operation', agent) !== undefined })
       text = result.results[0].result.isError ? 'operation-denied' : 'operation-allowed'
     }
+    if (input === 'native-search-project') {
+      const agent = ctx.agents.requireInitiator()
+      const tools = agent.ctx.get('tools')
+      const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
+      try {
+        const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
+          { type: 'tool-call', id: 'native-list', name: 'list_workspace_files', arguments: '{}' },
+          { type: 'tool-call', id: 'native-search', name: 'search_workspace_files', arguments: JSON.stringify({ query: '中文搜索标记' }) },
+          { type: 'tool-call', id: 'native-search-file', name: 'search_workspace_files', arguments: JSON.stringify({ path: 'src/example.ts', query: '单文件标记' }) },
+        ] })
+        text = result.results.map(entry => entry.result.content.find(part => part.type === 'text')?.text).join('\n')
+      } finally { toolSet.dispose() }
+    }
     if (input === 'native-read-attachment' || input === 'native-read-word' || input === 'native-read-project') {
       const agent = ctx.agents.requireInitiator()
       const tools = agent.ctx.get('tools')
@@ -102,7 +115,9 @@ class Adapter extends LlmAdapter {
       const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
       try {
         const withProject = input === 'native-read-word'
-        const expected = withProject ? ['read_attachment', 'read_workspace_file'] : [tool]
+        const expected = attachment && !withProject ? ['read_attachment'] : [
+          'list_workspace_files', ...(withProject ? ['read_attachment'] : []), 'read_workspace_file', 'search_workspace_files',
+        ]
         assert.deepEqual(tools.schemas(agent, toolSet).map(schema => schema.name).sort(), expected)
         const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
           { type: 'tool-call', id: 'native-read', name: tool, arguments: JSON.stringify(args) },
@@ -391,6 +406,8 @@ try {
   const projectDir = join(dir, 'course-project')
   mkdirSync(projectDir)
   writeFileSync(join(projectDir, 'README.md'), 'project-file-only-marker')
+  mkdirSync(join(projectDir, 'src'))
+  writeFileSync(join(projectDir, 'src', 'example.ts'), '// module\n// 中文搜索标记\n// 单文件标记')
   const project = await ctx.workspaceRegistry.create(projectDir)
   function nativeChannel(connect) {
     return { async listen(receive, signal, ready) {
@@ -419,6 +436,10 @@ try {
     }
     assert.match(await qqSend('list-projects', '/ws list'), /course-project/)
     assert.match(await qqSend('select-project', '/ws use course-project'), /已切换.*course-project/)
+    const searchReply = await qqSend('search-project', 'native-search-project')
+    assert.match(searchReply, /^src\/$/m)
+    assert.match(searchReply, /src\/example\.ts:2:.*中文搜索标记/)
+    assert.match(searchReply, /src\/example\.ts:3:.*单文件标记/)
     assert.match(await qqSend('read-project', 'native-read-project'), /project-file-only-marker/)
     assert.match(await qqSend('conflict-project', '/ws rename ' + workspace.title), /已被使用/)
     assert.match(await qqSend('rename-project', '/ws rename QQ 联调项目'), /QQ 联调项目/)
@@ -461,7 +482,7 @@ try {
     assert.equal(operationCalls, previousCalls)
   } finally { attachmentLifetime.abort(); await reading }
 
-  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证 QQ 私聊原图进入模型请求、损坏图片提示、文档读取、工作区、任务、命令和权限。')
+  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证 QQ 私聊工作区列目录和按行搜索、原图进入模型请求、损坏图片提示、文档读取、任务、命令和权限。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1
