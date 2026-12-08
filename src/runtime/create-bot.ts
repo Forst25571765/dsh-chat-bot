@@ -22,7 +22,7 @@ import { createCommandRegistry } from '../commands/index.js'
 import { BotStore } from '../storage/bot-store.js'
 import { LocalFileStore } from '../storage/file-store.js'
 import { resolveBotStorePath } from '../storage/location.js'
-import { DshHostGateway, type HostSessionController, type HostWorkspaceRegistry } from '../host/dsh-host-gateway.js'
+import { DshHostGateway, type DshHostIntegration, type HostSessionController, type HostWorkspaceRegistry } from '../host/dsh-host-gateway.js'
 import { HostInteractions, type HostControlContext } from '../host/interactions.js'
 import { createQqClient, QqAdapter } from '../channels/qq/index.js'
 import { qqReplyPolicy } from '../channels/qq/reply.js'
@@ -110,15 +110,15 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       fileSweep = setInterval(sweep, 60_000).unref()
     }
     const contexts: ReplyContextRepository = { getReplyContext: id => store.getReplyContext(id), putReplyContext: value => store.putReplyContext(value) }
-    let fileService: FileIngress | undefined
+    let bot: ReturnType<typeof createBot> | undefined
     const bindings: ChannelBinding[] = []
     for (const deployment of deployments.filter(channel => channel.enabled !== false)) {
       let adapter: ChannelAdapter
       const factory = options.factories?.[deployment.platform]
       const files: FileIngress = { async receive(message, file, content, receiveSignal) {
         if (message.platform !== deployment.platform || message.botId !== deployment.accountId) throw new BotError('CHANNEL_MISMATCH', '附件来源与注册渠道账号不一致。')
-        if (!fileService) throw new BotError('FILE_UNAVAILABLE', 'Bot 文件入口尚未就绪。')
-        return fileService.receive(message, file, content, receiveSignal)
+        if (!bot) throw new BotError('FILE_UNAVAILABLE', 'Bot 文件入口尚未就绪。')
+        return bot.application.services.files.receive(message, file, content, receiveSignal)
       } }
       if (factory) adapter = await factory(deployment, { contexts, files, log, env })
       else if (deployment.platform === 'qq') {
@@ -132,11 +132,10 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       } else throw new BotError('CHANNEL_CONFIG', '启用的渠道尚未提供客户端工厂；微信真实连接须注入所选协议的客户端。')
       bindings.push({ ...deployment, adapter, authorization: { ...deployment, groupSessionMode: deployment.groupSessionMode ?? config.groupSessionMode } })
     }
-    let bot: ReturnType<typeof createBot> | undefined
     interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs,
       task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)),
       task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
-    const integration: { host: DshBotHost; interactions: HostInteractions; access?: HostAccess } = { host, interactions }
+    const integration: DshHostIntegration = { host, interactions }
     const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles)
     bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore })
     const workspaceIds = new Set(config.workspaceIds)
@@ -146,7 +145,7 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       if (!host.tools?.register) throw new BotError('WORKSPACE_FILES', '额外工作区需要 DSH 工具注册服务。')
       disposeWorkspaceReader = registerWorkspaceReader({ register: host.tools.register.bind(host.tools) }, access, host.workspaceRegistry)
     }
-    fileService = bot.application.services.files
+    integration.files = bot.application.services.files
     if (toolRegistry) disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files)
     log.info('Bot 核心已启动，注册渠道数：' + bindings.length + '。')
     await bot.run(lifetime)

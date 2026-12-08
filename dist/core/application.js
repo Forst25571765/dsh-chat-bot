@@ -13,6 +13,13 @@ function sameMessage(left, right) {
     return requestIdFor(left) === requestIdFor(right) && left.senderId === right.senderId && left.text === right.text
         && sameFileRefs(left.attachments, right.attachments);
 }
+function defaultAttachmentQuestion(files) {
+    const images = files.filter(file => file.mediaType.startsWith('image/')).length;
+    if (!images)
+        return '请阅读随消息上传的文档，用中文简要总结每份文档的要点。';
+    const question = '请用一到三句中文简述每张图片，指出可辨认的关键文字或报错。';
+    return images === files.length ? question : question + '请一并简要概括所附文档的要点。';
+}
 /** 业务入口仅协调核心服务，平台规则和具体宿主由接口注入。 */
 export class BotApplication {
     options;
@@ -91,7 +98,7 @@ export class BotApplication {
                     }
                     catch (error) {
                         if (timeout.aborted)
-                            throw new BotError('FILE_TIMEOUT', '附件接收超时，请重新发送文档。');
+                            throw new BotError('FILE_TIMEOUT', '附件接收超时，请重新发送原附件。');
                         throw error;
                     }
                 }
@@ -103,7 +110,7 @@ export class BotApplication {
             if (previousCommand && parsed.kind === 'text' && !sameMessage(previousCommand.message, message))
                 return '该消息标识已用于控制命令，已拒绝重新解释为任务。';
             const proposed = parsed.kind === 'text' ? { id, message, kind: 'task',
-                inputText: incoming?.length && !parsed.text.trim() ? '请阅读随消息上传的文档，用中文简要总结每份文档的要点。' : parsed.text }
+                inputText: incoming?.length && !parsed.text.trim() ? defaultAttachmentQuestion(incoming) : parsed.text }
                 : { id, message, kind: 'command', commandId: parsed.command?.id ?? 'unknown:' + parsed.name, args: parsed.args };
             const event = store.admitEvent({ ...proposed, workspaceId: this.options.router.currentWorkspace(message) });
             if (!sameMessage(event.message, message))

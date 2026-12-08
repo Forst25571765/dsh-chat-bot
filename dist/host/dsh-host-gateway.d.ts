@@ -1,7 +1,8 @@
 import type { BackendRepository } from '../core/ports/repositories.js';
 import type { DshCreateSessionRequest, DshGateway, DshInteractionResponse, DshSession, DshSubmitTaskRequest, DshTaskOutcome, DshTaskRef, DshTaskSnapshot } from './dsh-gateway.js';
 import type { HostAgent, HostControlContext, HostInteractions } from './interactions.js';
-import type { DshFileBridge } from './dsh-files.js';
+import { type DshFileBridge, type HostPromptPart } from './dsh-files.js';
+import type { FileService } from '../core/services/files.js';
 import type { HostAccess } from './access.js';
 export interface HostEvent {
     readonly type: string;
@@ -53,10 +54,7 @@ export interface HostSessionController {
         requestId: string;
         sessionId: string;
         mode: 'queue';
-        content: readonly {
-            type: 'text';
-            text: string;
-        }[];
+        content: readonly HostPromptPart[];
     }, signal: AbortSignal): Promise<{
         accepted: true;
     }>;
@@ -116,6 +114,12 @@ export interface HostWorkspaceController {
         };
     }>;
 }
+export interface DshHostIntegration {
+    readonly host: HostControlContext;
+    readonly interactions: HostInteractions;
+    access?: HostAccess;
+    files?: Pick<FileService, 'open'>;
+}
 export declare function object(value: unknown): Record<string, unknown>;
 export declare class DshHostGateway implements DshGateway {
     private readonly controller;
@@ -123,11 +127,7 @@ export declare class DshHostGateway implements DshGateway {
     private readonly store;
     private readonly integration?;
     private readonly files?;
-    constructor(controller: HostSessionController, workspaces: HostWorkspaceRegistry, store: BackendRepository, integration?: {
-        readonly host: HostControlContext;
-        readonly interactions: HostInteractions;
-        readonly access?: HostAccess;
-    } | undefined, files?: DshFileBridge | undefined);
+    constructor(controller: HostSessionController, workspaces: HostWorkspaceRegistry, store: BackendRepository, integration?: DshHostIntegration | undefined, files?: DshFileBridge | undefined);
     workspaceTitle(id: string): string | undefined;
     renameWorkspace(id: string, title: string, signal: AbortSignal): Promise<string>;
     workspaceTopics(id: string, limit: number, signal: AbortSignal): Promise<readonly string[]>;

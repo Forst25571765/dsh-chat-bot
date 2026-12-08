@@ -245,6 +245,10 @@ import { createWeixinAdapter, type WeixinClient } from 'dsh-chat-bot/weixin'
 
 在 DSH 插件模式下，QQ 私聊直接发送 Word（`.doc`、`.docx`）、TXT、Markdown 或带文字层的 PDF 原文件，即可收到中文摘要。文件随消息带有问题时，机器人按问题阅读。也可以先发文件，然后在原文件消息上选择「回复」，再发「这份纪要里谁负责演示，截止时间是哪天？」。
 
+QQ 私聊也支持 PNG、JPEG 和 WebP 图片。单独发图，机器人会用中文简述画面并指出关键文字或报错。要问某张图，长按或右键原图，选「回复」后提问，例如「右边是什么形状和颜色？请抄出报错代号。」联调时可直接使用[测试图](./tests/fixtures/qq-vision.png)。
+
+读图使用当前 DSH 会话的视觉模型。宿主核验图片格式和尺寸，并将图片加入该会话的历史。若模型仅支持文字，机器人会提示你切换模型。图片与文档都遵守现有的附件权限和大小配置。
+
 要把文档和项目一起核对，主人或 Bot 管理员可以在私聊发 `/ws use dsh-chat-bot`，发送需求文档，然后引用原文件问「请对照 README.md 和 src/commands/session.ts，逐项列出实现情况和依据」。DSH 可以在同一轮读取引用的附件和当前工作区中的可见文本。省略切换时使用私聊当前的工作区。
 
 在已经授权的测试群里，先发送文件，长按或右键那条文件消息并选择「回复」，从 @ 名单选中机器人，写好问题后发送。QQ 会在支持的引用消息中附上原文件。若客户端支持在同一条群 @ 消息中附文件，也可直接发送。
@@ -257,7 +261,7 @@ DSH 默认使用 Bot 本地文件存储和 `read_attachment` 工具。QQ 在核�
 | `FileStore` | 实现 get/put/open/delete；私有持久化元数据和内容，按幂等键去重，校验实际格式、长度，失败清理和失效处理。 |
 | `FileService` / `FileIngress` | 在接收、读取和发送前检查当前授权及文件归属，检查数量、大小、类型和有效期。 |
 | `BackendGateway.fileSupport` / `SubmitTaskRequest.inputFiles` | 声明后端输入/输出能力及可接收类型；只有经过核心授权的元数据才能交给后端。 |
-| `DshFileBridge` | prepareInputs 暂存或提取输入，返回宿主文本块；collectOutputs 把结果登记为当前任务的托管文件。两者按请求 ID 幂等。 |
+| `DshFileBridge` | `prepareInputs` 将文档转换为宿主文本块。`nativeImages` 启用私聊原图输入，网关通过文件服务读取本轮图片并交给 DSH。`collectOutputs` 按请求 ID 登记结果文件。 |
 | `TaskOutcome.files` / `ReplyContent.files` | 返回文件结果，可与文字同时存在，持久化文件引用而非二进制。 |
 | `ChannelAdapter.sendFiles` / `FileTransfer` | 平台实现文件发送；核心提供描述及受授权保护的 open 流，不把任意 URL/路径当作可下载文件。 |
 

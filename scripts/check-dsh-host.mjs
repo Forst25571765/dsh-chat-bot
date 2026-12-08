@@ -63,13 +63,20 @@ const cancellation = new Promise(resolve => { cancelStarted = resolve })
 class Adapter extends LlmAdapter {
   async listModels(provider) { return [{ provider, id: 'local', name: 'Local smoke model' }] }
   async resolveModel(provider, model) {
-    return { provider, id: model, name: 'Local smoke model', context: { contextWindow: 100_000 }, defaultMaxTokens: 4096 }
+    return { provider, id: model, name: 'Local smoke model', inputModalities: ['text', 'image'], context: { contextWindow: 100_000 }, defaultMaxTokens: 4096 }
   }
   async *stream(options) {
     requests.push(options)
     // 标题等辅助请求也可能调用模型，答案按输入区分，不依赖总调用次数。
     let text = contains(options, 'second-smoke-input') ? 'real-host-answer-2' : 'real-host-answer-1'
     const input = inputOf(options)
+    if (input === 'native-read-image') {
+      const picture = options.messages.findLast(message => message.role === 'user').content.find(part => part.type === 'image')
+      assert.ok(picture, '图片必须到达模型请求')
+      const stored = await ctx.attachments.readImage(picture.attachment)
+      assert.ok(stored.data.length > 0)
+      text = `已读取图片 ${picture.attachment.width} × ${picture.attachment.height}`
+    }
     if (input === 'role-tool-smoke') {
       const agent = ctx.agents.requireInitiator()
       const tools = agent.ctx.get('tools')
@@ -439,13 +446,22 @@ try {
     }])
     assert.match(wordReply, /课程验收代号是青竹四七/)
     assert.match(wordReply, /project-file-only-marker/)
+    const picture = readFileSync(join(repo, 'tests/fixtures/qq-vision.png'))
+    const imageReply = await qqSend('read-qq-image', 'native-read-image', [{
+      sourceId: 'part-1', name: 'sample.png', mediaType: 'image/png', async *open() { yield picture },
+    }])
+    assert.match(imageReply, /已读取图片 560 × 300/)
+    const badImage = await qqSend('invalid-qq-image', 'read damaged image', [{
+      sourceId: 'part-1', name: 'damaged.png', mediaType: 'image/png', async *open() { yield Buffer.from('broken') },
+    }])
+    assert.match(badImage, /图片.*损坏|图片.*格式/)
     const previousCalls = operationCalls
     await receiveAttachmentMessage({ message: { ...message, attachments: [file] }, reply: async text => attachmentReplies.push(text) })
     assert.match(attachmentReplies[0], new RegExp(nativeReadMarker))
     assert.equal(operationCalls, previousCalls)
   } finally { attachmentLifetime.abort(); await reading }
 
-  console.log('DSH 0.2.2-rc.5 宿主检查通过：命令开放、权限隔离、重启恢复、管理员审批、文字、输入、记忆、附件按需读取、只读守卫，以及 QQ 工作区改名和历史摘要正常。')
+  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证 QQ 私聊原图进入模型请求、损坏图片提示、文档读取、工作区、任务、命令和权限。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1

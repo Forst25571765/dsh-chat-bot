@@ -2,6 +2,7 @@ import { BotError } from '../../core/errors.js';
 const mediaTypes = new Map([
     ['doc', 'application/msword'], ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
     ['txt', 'text/plain'], ['md', 'text/markdown'], ['markdown', 'text/markdown'], ['pdf', 'application/pdf'],
+    ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['webp', 'image/webp'],
 ]);
 const cdnDomains = ['qq.com', 'qq.com.cn', 'qpic.cn', 'gtimg.cn', 'gtimg.com'];
 function downloadUrl(value, base) {
@@ -70,14 +71,18 @@ export function qqDocuments(event) {
         const declared = typeof item?.content_type === 'string' ? item.content_type.split(';')[0]?.trim().toLowerCase() : undefined;
         const matched = [...mediaTypes].find(([, type]) => type === (declared === 'text/x-markdown' ? 'text/markdown' : declared));
         const extension = /\.([^.]+)$/u.exec(filename)?.[1]?.toLowerCase();
-        const mediaType = mediaTypes.get(extension ?? '') ?? matched?.[1];
+        const declaredType = matched?.[1];
+        const mediaType = declaredType?.startsWith('image/') ? declaredType : mediaTypes.get(extension ?? '') ?? declaredType;
         return {
             // QQ 可能为重投的事件更换下载链接，序号和该事件的消息 ID 一起标识同一个附件。
             sourceId: 'part-' + (index + 1), name: filename || '附件-' + (index + 1) + '.' + (matched?.[0] ?? 'bin'),
             mediaType: mediaType ?? 'application/octet-stream', sizeBytes: item?.size,
             async *open(signal) {
+                if (event.kind !== 'c2c' && (mediaType?.startsWith('image/') || declared?.startsWith('image/'))) {
+                    throw new BotError('QQ_IMAGE_SCOPE', '请在机器人私聊中发送或引用图片。');
+                }
                 if (!mediaType)
-                    throw new BotError('QQ_FILE_TYPE', '请发送 Word（.doc 或 .docx）、TXT、Markdown 或带文字层的 PDF 文档。');
+                    throw new BotError('QQ_FILE_TYPE', '支持 Word、TXT、Markdown 和文字 PDF，私聊还支持 PNG、JPEG 和 WebP 图片。');
                 yield* download(item.url, signal);
             },
         };

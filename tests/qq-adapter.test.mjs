@@ -48,6 +48,16 @@ const group = {
   content: '开会吗', timestamp: direct.timestamp
 }
 
+test('QQ 回声模式收到私聊图片时说明读图入口', async () => {
+  const { client, controller, running } = setup()
+  try {
+    await client.publish('C2C_MESSAGE_CREATE', { ...direct, content: '',
+      attachments: [{ content_type: 'image/png', url: 'https://gchat.qpic.cn/example' }],
+    }, { scope: 'c2c', targetId: 'user-a', msgId: 'p' })
+    assert.match(client.sent[0].text, /DSH.*图片|图片.*DSH/)
+  } finally { controller.abort(); await running }
+})
+
 test('私聊和群 @ 使用原回复对象与原消息 ID，并过滤重复、空正文和机器人消息', async () => {
   const { client, controller, errors, running } = setup()
   try {

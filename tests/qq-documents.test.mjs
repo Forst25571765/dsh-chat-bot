@@ -14,6 +14,7 @@ const documents = {
   'notes.docx': readFileSync(new URL('./fixtures/qq-document.docx', import.meta.url)),
   'memo.TXT': Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('课程预算是八百元', 'utf16le')]),
   'plan.md': Buffer.from('# 交付计划\n周五演示'),
+  'sample.png': readFileSync(new URL('./fixtures/qq-vision.png', import.meta.url)),
 }
 const qqUrl = name => 'multimedia.nt.qq.com.cn/download/' + name + '?token=private-test-ticket'
 const file = (name, overrides = {}) => ({ filename: name, content_type: 'application/octet-stream', url: qqUrl(name), ...overrides })
@@ -98,7 +99,7 @@ test('QQ 文档在授权、数量、声明大小和命令检查后下载，失�
   assert.match(await send([file('memo.TXT')], '/status'), /系统命令/)
   assert.match(await send([file('memo.TXT'), file('plan.md'), file('x.md')]), /数量/)
   assert.match(await send([file('memo.TXT', { size: 80 }), file('plan.md', { size: 80 })]), /总大小|总.*预算/)
-  assert.match(await send([file('image.png')]), /Word|文档/)
+  assert.match(await send([file('archive.zip')]), /Word|文档/)
   assert.match(await send([file('plan.md', { url: 'https://example.org/file' })]), /附件.*地址|下载地址/)
   assert.deepEqual(calls, [])
   fetch.mock.mockImplementation(async () => new Response(Buffer.alloc(90)))
@@ -110,12 +111,84 @@ test('QQ 文档在授权、数量、声明大小和命令检查后下载，失�
   assert.equal(host.prompts.length, 0)
 })
 
+test('QQ 私聊读图把原图交给 DSH，无文字时描述图片，引用时回答本条问题', async t => {
+  const { send, host, calls, logs } = await setup(t, {}, { channel: { allowedUserIds: ['bob'] } })
+  const image = file('sample.png', { filename: undefined, content_type: 'image/png' })
+  host.onTurn = async request => {
+    const block = request.content.find(part => part.type === 'image')
+    if (!block || block.mediaType !== 'image/png' || !Buffer.from(block.data, 'base64').equals(documents['sample.png'])) {
+      return { text: '缺少图片字节' }
+    }
+    return { text: '已收到原图' }
+  }
+  assert.match(await send([image], '', { sender: 'bob', id: 'photo' }), /已收到原图/)
+  const first = host.prompts.at(-1)
+  assert.match(first.content.at(-1).text, /中文/)
+  assert.match(first.content.at(-1).text, /图片/)
+  assert.match(first.content.at(-1).text, /文字|报错/)
+  assert.doesNotMatch(first.content.at(-1).text, /文档/)
+  const original = { msg_idx: 'original', attachments: [file('sample.png')] }
+  const other = { msg_idx: 'other', attachments: [file('plan.md')] }
+  const event = { msg_elements: [other, original], message_scene: { ext: ['ref_msg_idx=original'] } }
+  assert.match(await send([], '右边是什么形状？', { sender: 'bob', event }), /已收到原图/)
+  const quoted = host.prompts.at(-1)
+  assert.equal(quoted.sessionId, first.sessionId)
+  assert.equal(quoted.content.at(-1).text, '右边是什么形状？')
+  assert.ok(calls.every(url => new URL(url).pathname.endsWith('sample.png')))
+  assert.doesNotMatch(JSON.stringify([logs, quoted.content]), /private-test-ticket|multimedia\.nt/)
+  assert.equal(await send([image], '', { sender: 'bob', id: 'photo' }), undefined)
+  assert.equal(calls.length, 2)
+})
+
+test('私聊图片和文档同发给模型，文档仍通过授权工具读取', async t => {
+  const { send, host, tools } = await setup(t)
+  host.onTurn = async (request, session, signal) => {
+    const image = request.content.find(block => block.type === 'image')
+    const manifest = request.content.find(block => block.type === 'text' && block.text.includes('本轮附件清单'))
+    const files = JSON.parse(manifest.text.split('\n').at(-1))
+    assert.deepEqual(files.map(file => file.name), ['plan.md'])
+    assert.equal(image.data, documents['sample.png'].toString('base64'))
+    const excerpt = await tools.get('read_attachment').execute({ fileId: files[0].id }, { agent: session.agent, signal })
+    return { text: excerpt }
+  }
+  assert.match(await send([file('sample.png'), file('plan.md')]), /周五演示/)
+  assert.match(host.prompts.at(-1).content.at(-1).text, /图片.*文档/u)
+})
+
+test('QQ 图片只接收获准私聊，群引用和未授权私聊均不下载', async t => {
+  const { send, calls, host } = await setup(t)
+  const picture = file('sample.png')
+  assert.match(await send([picture], '', { sender: 'stranger' }), /尚未获准/)
+  const event = { message_type: 103, msg_elements: [{ msg_idx: 'photo', attachments: [picture] }] }
+  assert.match(await send([], '读图', { type: 'GROUP_AT_MESSAGE_CREATE', event }), /私聊/)
+  assert.equal(calls.length, 0)
+  assert.equal(host.prompts.length, 0)
+})
+
+test('QQ 图片被宿主明确拒绝时返回原因，失败任务结束并可取回结果', async t => {
+  const { send, host } = await setup(t)
+  let reason = 'MODEL_DOES_NOT_SUPPORT_IMAGES'
+  host.prompt = async () => { throw Object.assign(new Error('internal detail'), {
+    code: 'session/attachment-invalid', details: { reason },
+  }) }
+  assert.match(await send([file('sample.png')]), /模型.*图片/)
+  assert.match(await send([], '/status'), /失败/)
+  assert.match(await send([], '/result'), /模型.*图片/)
+  reason = 'INVALID_IMAGE'
+  assert.match(await send([file('sample.png')], '看看'), /图片.*损坏|图片.*格式/)
+})
+
 test('QQ 能读取旧编码的中文 TXT，并给损坏的 Word 返回明确提示', async t => {
   const { send, fetch } = await setup(t)
   fetch.mock.mockImplementation(async () => new Response(Buffer.from([0xd6, 0xd0, 0xce, 0xc4])))
   assert.match(await send([file('旧编码.txt')]), /中文/)
   fetch.mock.mockImplementation(async () => new Response(Buffer.from('incomplete Word document')))
   assert.match(await send([file('broken.docx')]), /Word.*损坏或受密码保护/)
+})
+
+test('QQ 将声明为普通文本的 .md 继续按 Markdown 文件策略接收', async t => {
+  const { send } = await setup(t, { allowedMediaTypes: ['text/markdown'] })
+  assert.match(await send([file('plan.md', { content_type: 'text/plain' })]), /周五演示/)
 })
 
 test('QQ 管理员私聊在同一回合读取引用文档和当前项目，群和普通用户只读本轮文档', async t => {

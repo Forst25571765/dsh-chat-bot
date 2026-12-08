@@ -97,7 +97,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
             fileSweep = setInterval(sweep, 60_000).unref();
         }
         const contexts = { getReplyContext: id => store.getReplyContext(id), putReplyContext: value => store.putReplyContext(value) };
-        let fileService;
+        let bot;
         const bindings = [];
         for (const deployment of deployments.filter(channel => channel.enabled !== false)) {
             let adapter;
@@ -105,9 +105,9 @@ export async function startDshBot(config, deployments, host, signal, log, option
             const files = { async receive(message, file, content, receiveSignal) {
                     if (message.platform !== deployment.platform || message.botId !== deployment.accountId)
                         throw new BotError('CHANNEL_MISMATCH', '附件来源与注册渠道账号不一致。');
-                    if (!fileService)
+                    if (!bot)
                         throw new BotError('FILE_UNAVAILABLE', 'Bot 文件入口尚未就绪。');
-                    return fileService.receive(message, file, content, receiveSignal);
+                    return bot.application.services.files.receive(message, file, content, receiveSignal);
                 } };
             if (factory)
                 adapter = await factory(deployment, { contexts, files, log, env });
@@ -125,7 +125,6 @@ export async function startDshBot(config, deployments, host, signal, log, option
                 throw new BotError('CHANNEL_CONFIG', '启用的渠道尚未提供客户端工厂；微信真实连接须注入所选协议的客户端。');
             bindings.push({ ...deployment, adapter, authorization: { ...deployment, groupSessionMode: deployment.groupSessionMode ?? config.groupSessionMode } });
         }
-        let bot;
         interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs, task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)), task => bot?.application.commandAllowed(task.message, 'interaction.input') === true);
         const integration = { host, interactions };
         const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles);
@@ -139,7 +138,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
                 throw new BotError('WORKSPACE_FILES', '额外工作区需要 DSH 工具注册服务。');
             disposeWorkspaceReader = registerWorkspaceReader({ register: host.tools.register.bind(host.tools) }, access, host.workspaceRegistry);
         }
-        fileService = bot.application.services.files;
+        integration.files = bot.application.services.files;
         if (toolRegistry)
             disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files);
         log.info('Bot 核心已启动，注册渠道数：' + bindings.length + '。');
