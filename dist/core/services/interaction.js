@@ -6,6 +6,25 @@ export class InteractionService {
     constructor(options) {
         this.options = options;
     }
+    workspaceEditReply(message) {
+        const text = message.text.trim();
+        if (message.platform !== 'qq' || message.chatType !== 'direct' || (text !== '确认' && text !== '取消'))
+            return;
+        const { store, router, auth } = this.options;
+        const key = router.keyFor(message);
+        const binding = store.getBinding(key);
+        if (binding?.state !== 'ready' || !auth.allowed(message, ['workspace.edit', 'interaction.answer']))
+            return;
+        const pending = store.pendingTasksForSession(binding.session.sessionId)
+            .filter(task => !task.cancelRequested && auth.owns(task, message, key))
+            .flatMap(task => store.interactionsForTask(task.requestId).filter(item => item.workspaceEdit && item.turn === task.turn
+            && item.state === 'pending' && item.expiresAt > Date.now()));
+        if (pending.length === 1)
+            return pending[0].id + ' ' + text;
+    }
+    previewSent(taskId, interactionId) {
+        return this.options.store.getOutbox(taskId + ':interaction:' + interactionId)?.state === 'sent';
+    }
     target(message, interactionId) {
         const { auth, store, router } = this.options;
         auth.require(message, 'interaction.answer');
@@ -13,6 +32,11 @@ export class InteractionService {
         const task = interaction && store.getTask(interaction.taskId);
         if (!interaction || !task || !auth.owns(task, message, router.keyFor(message))) {
             throw new BotError('INTERACTION_MISMATCH', '交互不存在或不属于你在当前聊天中的任务。');
+        }
+        if (interaction.workspaceEdit) {
+            auth.require(message, 'workspace.edit');
+            if (!this.previewSent(task.requestId, interaction.id))
+                throw new BotError('WORKSPACE_EDIT_PREVIEW', '请等待本次修改预览送达。');
         }
         return { task, interaction };
     }
@@ -23,6 +47,12 @@ export class InteractionService {
         if (address)
             this.options.store.saveTask({ ...task, replyAddress: address });
         await this.options.gateway.respondToInteraction(taskRef(task), { ...answer, interactionId: interaction.id, requestId }, signal);
+        if (interaction.workspaceEdit && answer.kind === 'input') {
+            if (answer.text.trim() === '确认')
+                return '已确认，等待 DSH 返回写入结果。';
+            if (answer.text.trim() === '取消')
+                return '已取消这次修改。';
+        }
         return this.options.commandAllowed?.(message, 'task.status') === false ? '回答已提交。'
             : `回答已提交，可用 ${this.options.commandLink('task.status')} 查询后续状态。`;
     }

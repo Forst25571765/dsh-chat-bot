@@ -19,12 +19,16 @@ export declare class HostAccess {
     private readonly store;
     private readonly auth;
     private readonly workspaceIds;
+    private readonly workspaceEditing;
     private closed;
     private readonly dispose;
-    constructor(host: HostControlContext, store: Pick<BotRepository, 'pendingTasksForSession' | 'bindingForSession'>, auth: AuthorizationService, workspaceIds?: readonly string[]);
+    constructor(host: HostControlContext, store: Pick<BotRepository, 'pendingTasksForSession' | 'bindingForSession'>, auth: AuthorizationService, workspaceIds?: readonly string[], workspaceEditing?: boolean);
     prepare(session: BackendSession): void;
     isAttachmentSession(agent: HostAgent): boolean;
     isWorkspaceSession(agent: HostAgent): boolean;
+    isWorkspaceEditSession(agent: HostAgent): boolean;
+    private workspaceEditable;
+    workspaceEditTask(agent: HostAgent | undefined): import("../core/ports/repositories.js").TaskRecord;
     private workspaceReadable;
     workspaceTask(agent: HostAgent | undefined): import("../core/ports/repositories.js").TaskRecord;
     attachment(agent: HostAgent | undefined, fileId: string): {

@@ -99,6 +99,18 @@ class Adapter extends LlmAdapter {
         text = result.results.map(entry => entry.result.content.find(part => part.type === 'text')?.text).join('\n')
       } finally { toolSet.dispose() }
     }
+    if (input === 'native-edit-project') {
+      const agent = ctx.agents.requireInitiator()
+      const tools = agent.ctx.get('tools')
+      const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
+      try {
+        const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
+          { type: 'tool-call', id: 'edit-' + requests.length, name: 'edit_workspace_file',
+            arguments: JSON.stringify({ path: 'notes.txt', oldText: '旧说明', newText: '新说明' }) },
+        ] })
+        text = result.results[0].result.content.find(part => part.type === 'text')?.text ?? ''
+      } finally { toolSet.dispose() }
+    }
     if (input === 'native-read-attachment' || input === 'native-read-word' || input === 'native-read-project') {
       const agent = ctx.agents.requireInitiator()
       const tools = agent.ctx.get('tools')
@@ -116,7 +128,7 @@ class Adapter extends LlmAdapter {
       try {
         const withProject = input === 'native-read-word'
         const expected = attachment && !withProject ? ['read_attachment'] : [
-          'list_workspace_files', ...(withProject ? ['read_attachment'] : []), 'read_workspace_file', 'search_workspace_files',
+          ...(attachment ? [] : ['edit_workspace_file']), 'list_workspace_files', ...(withProject ? ['read_attachment'] : []), 'read_workspace_file', 'search_workspace_files',
         ]
         assert.deepEqual(tools.schemas(agent, toolSet).map(schema => schema.name).sort(), expected)
         const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
@@ -271,7 +283,7 @@ try {
   let wxReceive, wxListening = false
   const waitFor = async predicate => {
     const deadline = Date.now() + 10_000
-    while (!predicate()) {
+    while (!await predicate()) {
       if (Date.now() > deadline) throw new Error('微信插件装配等待超时')
       await delay(5)
     }
@@ -461,6 +473,31 @@ try {
     assert.equal(await qqSend('history-alias', '/ws history'), summary)
     await qqSend('go-default', '/ws use ' + workspace.id)
     assert.match(await qqSend('use-new-name', '/ws use QQ 联调项目'), /已切换/)
+    const notes = join(projectDir, 'notes.txt')
+    writeFileSync(notes, '第一行\r\n旧说明\r\n')
+    async function preview(id) {
+      const reply = await qqSend(id, 'native-edit-project')
+      assert.match(reply, /notes\.txt/)
+      assert.match(reply, /- 旧说明/)
+      assert.match(reply, /\+ 新说明/)
+      assert.match(reply, /确认.*取消/s)
+      assert.equal(readFileSync(notes, 'utf8'), '第一行\r\n旧说明\r\n')
+    }
+    await preview('edit-cancel')
+    assert.match(await qqSend('cancel-edit', '取消'), /取消|回答已提交/)
+    await waitFor(async () => /已完成/.test(await qqSend('status-cancel-' + Date.now(), '/status')))
+    assert.match(await qqSend('result-edit-cancel', '/result'), /已取消修改 notes\.txt/)
+    assert.equal(readFileSync(notes, 'utf8'), '第一行\r\n旧说明\r\n')
+    await preview('edit-stale')
+    writeFileSync(notes, '由桌面编辑\r\n旧说明\r\n')
+    assert.match(await qqSend('confirm-stale', '确认'), /确认|回答已提交/)
+    await waitFor(async () => /已完成/.test(await qqSend('status-stale-' + Date.now(), '/status')))
+    assert.match(await qqSend('result-edit-stale', '/result'), /文件在预览后发生变化/)
+    assert.equal(readFileSync(notes, 'utf8'), '由桌面编辑\r\n旧说明\r\n')
+    writeFileSync(notes, '第一行\r\n旧说明\r\n')
+    await preview('edit-apply')
+    assert.match(await qqSend('confirm-edit', '确认'), /确认|回答已提交/)
+    await waitFor(() => readFileSync(notes, 'utf8') === '第一行\r\n新说明\r\n')
     const wordReply = await qqSend('read-qq-word', 'native-read-word', [{
       sourceId: 'part-1', name: '会议纪要.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       async *open() { yield readFileSync(join(repo, 'tests/fixtures/qq-document.docx')) },
@@ -482,7 +519,7 @@ try {
     assert.equal(operationCalls, previousCalls)
   } finally { attachmentLifetime.abort(); await reading }
 
-  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证 QQ 私聊工作区列目录和按行搜索、原图进入模型请求、损坏图片提示、文档读取、任务、命令和权限。')
+  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证 QQ 私聊编辑预览、确认写入、取消与过期版本保护，以及工作区查询、图片、文档、任务和权限。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1

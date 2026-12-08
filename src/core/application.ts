@@ -72,9 +72,20 @@ export class BotApplication {
   isControlMessage(message: ChatMessage): boolean {
     const event = this.options.store.getEvent(requestIdFor(message))
     if (event?.kind === 'task') return false
-    const parsed = this.options.commands.parse(message.text)
+    const parsed = this.parseMessage(message)
     const command = event?.commandId ? this.options.commands.get(event.commandId) : parsed.kind === 'command' ? parsed.command : undefined
     return (event?.kind === 'command' || parsed.kind === 'command') && command?.execution !== 'serial'
+  }
+
+  private parseMessage(message: ChatMessage) {
+    const { commands, store } = this.options
+    const parsed = commands.parse(message.text)
+    if (parsed.kind !== 'text' || !['确认', '取消'].includes(message.text.trim()) || message.platform !== 'qq'
+      || message.chatType !== 'direct' || message.attachments?.length) return parsed
+    const event = store.getEvent(requestIdFor(message))
+    const args = event ? (event.commandId === 'interaction.input' ? event.args : undefined) : this.services.interactions.workspaceEditReply(message)
+    const command = commands.get('interaction.input')
+    return args && command ? { kind: 'command' as const, command, name: command.name, args } : parsed
   }
 
   private async handle(message: ChatMessage, signal: AbortSignal, context?: MessageContext): Promise<string | TrackedReply | undefined> {
@@ -86,7 +97,7 @@ export class BotApplication {
       if (address && (address.platform !== message.platform || address.botId !== message.botId || address.chatType !== message.chatType
         || address.chatId !== message.chatId || !address.messageId)) throw new BotError('REPLY_MISMATCH', '回复地址不属于当前渠道账号或聊天。')
       const id = requestIdFor(message)
-      const parsed = commands.parse(message.text)
+      const parsed = this.parseMessage(message)
       const incoming = context?.incomingFiles
       if (parsed.kind === 'command' && (message.attachments?.length || incoming?.length)) throw new BotError('FILE_COMMAND', '系统命令暂不接收附件，请将文件作为普通任务发送。')
       if (incoming?.length) {

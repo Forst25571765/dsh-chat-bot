@@ -9,6 +9,7 @@ import { attachmentReadBridge } from '../host/dsh-files.js';
 import { HostAccess } from '../host/access.js';
 import { registerAttachmentReader } from '../host/read-attachment.js';
 import { registerWorkspaceTools } from '../host/read-workspace.js';
+import { registerWorkspaceEditor, workspaceEditFileSystem } from '../host/workspace-edit.js';
 import { createCommandRegistry } from '../commands/index.js';
 import { BotStore } from '../storage/bot-store.js';
 import { LocalFileStore } from '../storage/file-store.js';
@@ -78,6 +79,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
     let access;
     let disposeReader;
     let disposeWorkspaceTools;
+    let disposeWorkspaceEditor;
     let fileSweep;
     try {
         const toolRegistry = !options.dshFiles && host.tools?.register ? { register: host.tools.register.bind(host.tools) } : undefined;
@@ -132,11 +134,16 @@ export async function startDshBot(config, deployments, host, signal, log, option
         const workspaceIds = new Set(config.workspaceIds);
         if (host.tools?.register && bindings.some(binding => binding.platform === 'qq'))
             workspaceIds.add(config.workspaceId);
-        access = integration.access = new HostAccess(host, store, bot.auth, [...workspaceIds]);
+        const editorFs = config.workspaceIds?.some(id => id !== config.workspaceId) && bindings.some(binding => binding.platform === 'qq')
+            ? workspaceEditFileSystem(host) : undefined;
+        access = integration.access = new HostAccess(host, store, bot.auth, [...workspaceIds], Boolean(editorFs));
         if (workspaceIds.size) {
             if (!host.tools?.register)
                 throw new BotError('WORKSPACE_FILES', '额外工作区需要 DSH 工具注册服务。');
-            disposeWorkspaceTools = registerWorkspaceTools({ register: host.tools.register.bind(host.tools) }, access, host.workspaceRegistry);
+            const registry = { register: host.tools.register.bind(host.tools) };
+            disposeWorkspaceTools = registerWorkspaceTools(registry, access, host.workspaceRegistry);
+            if (editorFs)
+                disposeWorkspaceEditor = registerWorkspaceEditor(registry, editorFs, host, access, host.workspaceRegistry, interactions, bot.router.currentWorkspace.bind(bot.router));
         }
         integration.files = bot.application.services.files;
         if (toolRegistry)
@@ -148,6 +155,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
         local.abort();
         clearInterval(fileSweep);
         disposeReader?.();
+        disposeWorkspaceEditor?.();
         disposeWorkspaceTools?.();
         access?.close();
         interactions?.close();
