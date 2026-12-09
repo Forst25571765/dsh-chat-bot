@@ -243,7 +243,7 @@ export class BotStore implements BotRepository {
 
   private saveOutbox(value: OutboxRecord): void {
     this.db.prepare('UPDATE outbox SET state = ?, data = ? WHERE id = ?').run(value.state, JSON.stringify(value), value.id)
-    if (value.taskId) {
+    if (value.taskId && value.kind !== 'detail' && value.kind !== 'page') {
       const task = this.getTask(value.taskId)
       if (task && ['ready', 'sending', 'sent', 'unknown'].includes(value.state)) {
         this.saveTask({ ...task, reply: { text: value.text, state: value.state as 'ready' | 'sending' | 'sent' | 'unknown' } })

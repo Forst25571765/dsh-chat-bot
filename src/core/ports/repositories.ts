@@ -78,7 +78,10 @@ export interface OutboxRecord {
   readonly address?: ReplyAddress
   readonly text: string
   readonly files?: readonly FileRef[]
-  readonly kind: 'result' | 'interaction' | 'notice' | 'command'
+  readonly kind: 'result' | 'interaction' | 'notice' | 'command' | 'detail' | 'page'
+  readonly detail?: string
+  /** 兼容已送达的旧分页消息，引用时转为读取原任务的详细摘要。 */
+  readonly nextOffset?: number
   readonly permissions?: readonly string[]
   readonly state: 'ready' | 'sending' | 'sent' | 'unknown' | 'expired' | 'blocked'
 }
@@ -87,7 +90,7 @@ export interface EventRecord {
   readonly id: string
   readonly workspaceId?: string
   readonly message: ChatMessage
-  readonly kind: 'task' | 'command'
+  readonly kind: 'task' | 'command' | 'expand'
   readonly commandId?: string
   readonly args?: string
   readonly inputText?: string

@@ -3,14 +3,17 @@ import { FileService } from './files.js';
 import { BotError } from '../errors.js';
 import { errorLabel } from '../ports/logging.js';
 import { inputUnavailableText } from './interaction.js';
+import { AnswerDetails } from './answer-details.js';
 export class DeliveryService {
     options;
     files;
     commands;
+    details;
     constructor(options, files, commands) {
         this.options = options;
         this.files = files;
         this.commands = commands;
+        this.details = new AnswerDetails(options);
     }
     authorizationFor(item) {
         const { auth, store } = this.options;
@@ -32,7 +35,8 @@ export class DeliveryService {
         return this.options.replies.policy(message).format(text, sessionId, { kind, chatType: message.chatType });
     }
     formatResult(task, outcome) {
-        let text = outcome.state === 'completed' ? outcome.text : outcome.state === 'cancelled'
+        const answer = outcome.state === 'completed' ? this.details.reader(task.message)?.read(outcome.text, task.message.text, task.session.sessionId) : undefined;
+        let text = outcome.state === 'completed' ? answer?.text ?? outcome.text : outcome.state === 'cancelled'
             ? '该任务已停止。' : outcome.error.message;
         if (task.inputUnavailable && outcome.state !== 'cancelled')
             text = `${inputUnavailableText}\n\n${text}`;
@@ -40,7 +44,8 @@ export class DeliveryService {
         if (active?.state === 'reset' || (active && active.session.sessionId !== task.session.sessionId)) {
             text = `任务 ${taskLabel(task)}（原会话）的结果：\n` + text;
         }
-        return this.format(text, task.session.sessionId, task.message, outcome.state === 'completed' ? 'answer' : 'notice');
+        return answer ? { text, detail: answer.detail }
+            : { text: this.format(text, task.session.sessionId, task.message, outcome.state === 'completed' ? 'answer' : 'notice') };
     }
     enqueue(task, outcome) {
         const { store } = this.options;
@@ -69,7 +74,7 @@ export class DeliveryService {
         }
         const files = outcome.state === 'completed' ? outcome.files : undefined;
         const id = task.requestId + ':result';
-        const item = store.getOutbox(id) ?? store.enqueueOutbox({ ...base, files, id, kind: 'result', text: this.formatResult(task, outcome) });
+        const item = store.getOutbox(id) ?? store.enqueueOutbox({ ...base, files, id, kind: 'result', ...this.formatResult(task, outcome) });
         if (files?.length && !this.options.replies.canSendFiles?.(task.message)) {
             if (item.state === 'ready')
                 store.setOutboxState(item.id, 'blocked');
@@ -93,6 +98,14 @@ export class DeliveryService {
         if (!auth.allowed(item.message, item.permissions ?? (item.kind === 'command' ? ['help.read'] : ['task.read'])) || !routeMatches) {
             store.setOutboxState(item.id, 'blocked');
             return false;
+        }
+        if (item.kind === 'detail' || item.kind === 'page') {
+            const task = item.taskId && store.getTask(item.taskId);
+            if (!task || !this.details.reader(item.message) || !auth.owns(task, item.message, item.routeKey)
+                || task.session.route.workspaceId !== router.currentWorkspace(item.message)) {
+                store.setOutboxState(item.id, 'blocked');
+                return false;
+            }
         }
         if (item.interactionId) {
             const interaction = store.getInteraction(item.interactionId);
@@ -165,7 +178,10 @@ export class DeliveryService {
             replyAddress: item.address,
             fileTransfers: signal => this.filesFor(item).outputs(item.message, item.files ?? [], item.taskId ?? item.id, signal),
             sending: async (signal) => await this.canSend(item, false, signal) && store.claimOutbox(item.id),
-            sent: () => store.setOutboxState(item.id, 'sent'),
+            sent: receipt => store.transaction(() => {
+                store.setOutboxState(item.id, 'sent');
+                this.details.remember(item, receipt);
+            }),
             uncertain: () => { if (store.getOutbox(item.id)?.state === 'sending')
                 store.setOutboxState(item.id, 'unknown'); },
         };

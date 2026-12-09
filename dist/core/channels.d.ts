@@ -16,6 +16,6 @@ export declare class ChannelRegistry implements ReplyPolicyProvider, ChannelAdap
     recoverable(message: Pick<ChatMessage, 'platform' | 'botId'>): boolean;
     canSendFiles(message: Pick<ChatMessage, 'platform' | 'botId'>): boolean;
     sendFiles(address: ReplyAddress, files: readonly FileTransfer[], signal: AbortSignal): Promise<void>;
-    restore(address: ReplyAddress): (text: string) => Promise<void>;
+    restore(address: ReplyAddress): (text: string) => Promise<void | import("./contracts.js").ReplyReceipt>;
     listen(): Promise<void>;
 }

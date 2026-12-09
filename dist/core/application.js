@@ -11,7 +11,7 @@ import { FileService } from './services/files.js';
 import { sameFileRefs } from './ports/files.js';
 function sameMessage(left, right) {
     return requestIdFor(left) === requestIdFor(right) && left.senderId === right.senderId && left.text === right.text
-        && sameFileRefs(left.attachments, right.attachments);
+        && left.quotedReplyId === right.quotedReplyId && sameFileRefs(left.attachments, right.attachments);
 }
 function defaultAttachmentQuestion(files) {
     const images = files.filter(file => file.mediaType.startsWith('image/')).length;
@@ -61,12 +61,16 @@ export class BotApplication {
         if (event?.kind === 'task')
             return false;
         const parsed = this.parseMessage(message);
+        if (event?.kind === 'expand' || (!event && parsed.kind === 'expand'))
+            return true;
         const command = event?.commandId ? this.options.commands.get(event.commandId) : parsed.kind === 'command' ? parsed.command : undefined;
         return (event?.kind === 'command' || parsed.kind === 'command') && command?.execution !== 'serial';
     }
     parseMessage(message) {
         const { commands, store } = this.options;
         const parsed = commands.parse(message.text);
+        if (parsed.kind === 'text' && this.delivery.details.reader(message)?.expand === message.text.trim())
+            return { kind: 'expand' };
         if (parsed.kind !== 'text' || !['确认', '取消'].includes(message.text.trim()) || message.platform !== 'qq'
             || message.chatType !== 'direct' || message.attachments?.length)
             return parsed;
@@ -90,7 +94,7 @@ export class BotApplication {
             const incoming = context?.incomingFiles;
             if (parsed.kind === 'command' && (message.attachments?.length || incoming?.length))
                 throw new BotError('FILE_COMMAND', '系统命令暂不接收附件，请将文件作为普通任务发送。');
-            if (incoming?.length) {
+            if (incoming?.length && parsed.kind !== 'expand') {
                 auth.require(message, 'chat.submit', context?.source);
                 if (!this.options.gateway.fileSupport?.input)
                     throw new BotError('FILE_INPUT_UNAVAILABLE', '当前 DSH 未接入附件读取。');
@@ -120,9 +124,10 @@ export class BotApplication {
                 return '该消息标识已用于任务，已拒绝重新解释为控制命令。';
             if (previousCommand && parsed.kind === 'text' && !sameMessage(previousCommand.message, message))
                 return '该消息标识已用于控制命令，已拒绝重新解释为任务。';
-            const proposed = parsed.kind === 'text' ? { id, message, kind: 'task',
-                inputText: incoming?.length && !parsed.text.trim() ? defaultAttachmentQuestion(incoming) : parsed.text }
-                : { id, message, kind: 'command', commandId: parsed.command?.id ?? 'unknown:' + parsed.name, args: parsed.args };
+            const proposed = parsed.kind === 'expand' ? { id, message, kind: 'expand' }
+                : parsed.kind === 'text' ? { id, message, kind: 'task',
+                    inputText: incoming?.length && !parsed.text.trim() ? defaultAttachmentQuestion(incoming) : parsed.text }
+                    : { id, message, kind: 'command', commandId: parsed.command?.id ?? 'unknown:' + parsed.name, args: parsed.args };
             const event = store.admitEvent({ ...proposed, workspaceId: this.options.router.currentWorkspace(message) });
             if (!sameMessage(event.message, message))
                 throw new BotError('EVENT_CONFLICT', '消息标识与原请求不一致，已拒绝处理。');
@@ -131,6 +136,9 @@ export class BotApplication {
             }
             if (event.kind === 'task')
                 return await this.services.tasks.execute(message, signal, context, event.inputText ?? message.text);
+            if (event.kind === 'expand') {
+                return await this.controls.run(this.options.router.keyFor(message), async () => this.delivery.packet(await this.delivery.details.expand(message, address, signal)));
+            }
             const command = commands.get(event.commandId ?? (parsed.kind === 'command' ? parsed.command?.id ?? '' : ''));
             const execute = () => this.executeCommand(event, signal, context);
             return command?.execution === 'serial' ? await execute() : await this.controls.run(this.options.router.keyFor(message), execute);
@@ -183,7 +191,8 @@ export class BotApplication {
         const text = typeof result === 'string' ? result : result.text;
         const files = typeof result === 'string' ? undefined : result.files;
         const item = store.enqueueOutbox({ id, routeKey: key, message, address: context?.replyAddress ?? record.replyAddress,
-            taskId: record.taskId, files, text: this.delivery.format(text, store.getBinding(key)?.session.sessionId ?? '原会话', message), kind: 'command', state: 'ready', permissions });
+            taskId: record.taskId, files, detail: typeof result === 'string' ? undefined : result.detail,
+            text: this.delivery.format(text, store.getBinding(key)?.session.sessionId ?? '原会话', message), kind: 'command', state: 'ready', permissions });
         store.saveCommand({ ...record, permissions, phase: 'done' });
         return this.delivery.packet(item);
     }

@@ -1,4 +1,4 @@
-import type { ChatMessage, ReplyFormatContext, TrackedReply } from '../contracts.js'
+import type { ChatMessage, ReplyContent, ReplyFormatContext, TrackedReply } from '../contracts.js'
 import type { TaskOutcome } from '../ports/backend.js'
 import type { OutboxRecord, TaskRecord } from '../ports/repositories.js'
 import type { ServiceDependencies } from './context.js'
@@ -9,10 +9,12 @@ import { errorLabel } from '../ports/logging.js'
 import type { CommandRegistry } from '../commands/registry.js'
 import type { AuthorizationService } from '../authorization.js'
 import { inputUnavailableText } from './interaction.js'
+import { AnswerDetails } from './answer-details.js'
 
 export class DeliveryService {
+  readonly details: AnswerDetails
   constructor(private readonly options: ServiceDependencies, private readonly files: FileService,
-    private readonly commands: Pick<CommandRegistry, 'get'>) {}
+    private readonly commands: Pick<CommandRegistry, 'get'>) { this.details = new AnswerDetails(options) }
 
   private authorizationFor(item: OutboxRecord): AuthorizationService {
     const { auth, store } = this.options
@@ -33,15 +35,17 @@ export class DeliveryService {
     return this.options.replies.policy(message).format(text, sessionId, { kind, chatType: message.chatType })
   }
 
-  formatResult(task: TaskRecord, outcome: Exclude<TaskOutcome, { state: 'waiting' }>): string {
-    let text = outcome.state === 'completed' ? outcome.text : outcome.state === 'cancelled'
+  formatResult(task: TaskRecord, outcome: Exclude<TaskOutcome, { state: 'waiting' }>): ReplyContent {
+    const answer = outcome.state === 'completed' ? this.details.reader(task.message)?.read(outcome.text, task.message.text, task.session.sessionId) : undefined
+    let text = outcome.state === 'completed' ? answer?.text ?? outcome.text : outcome.state === 'cancelled'
       ? '该任务已停止。' : outcome.error.message
     if (task.inputUnavailable && outcome.state !== 'cancelled') text = `${inputUnavailableText}\n\n${text}`
     const active = this.options.store.getBinding(task.routeKey)
     if (active?.state === 'reset' || (active && active.session.sessionId !== task.session.sessionId)) {
       text = `任务 ${taskLabel(task)}（原会话）的结果：\n` + text
     }
-    return this.format(text, task.session.sessionId, task.message, outcome.state === 'completed' ? 'answer' : 'notice')
+    return answer ? { text, detail: answer.detail }
+      : { text: this.format(text, task.session.sessionId, task.message, outcome.state === 'completed' ? 'answer' : 'notice') }
   }
 
   enqueue(task: TaskRecord, outcome: TaskOutcome): OutboxRecord[] {
@@ -70,7 +74,7 @@ export class DeliveryService {
     }
     const files = outcome.state === 'completed' ? outcome.files : undefined
     const id = task.requestId + ':result'
-    const item = store.getOutbox(id) ?? store.enqueueOutbox({ ...base, files, id, kind: 'result', text: this.formatResult(task, outcome) })
+    const item = store.getOutbox(id) ?? store.enqueueOutbox({ ...base, files, id, kind: 'result', ...this.formatResult(task, outcome) })
     if (files?.length && !this.options.replies.canSendFiles?.(task.message)) {
       if (item.state === 'ready') store.setOutboxState(item.id, 'blocked')
       return [store.enqueueOutbox({ ...base, id: task.requestId + ':file-notice', kind: 'notice',
@@ -88,6 +92,13 @@ export class DeliveryService {
       ? router.taskKeysFor(item.message).includes(item.routeKey) : item.routeKey === router.keyFor(item.message)
     if (!auth.allowed(item.message, item.permissions ?? (item.kind === 'command' ? ['help.read'] : ['task.read'])) || !routeMatches) {
       store.setOutboxState(item.id, 'blocked'); return false
+    }
+    if (item.kind === 'detail' || item.kind === 'page') {
+      const task = item.taskId && store.getTask(item.taskId)
+      if (!task || !this.details.reader(item.message) || !auth.owns(task, item.message, item.routeKey)
+        || task.session.route.workspaceId !== router.currentWorkspace(item.message)) {
+        store.setOutboxState(item.id, 'blocked'); return false
+      }
     }
     if (item.interactionId) {
       const interaction = store.getInteraction(item.interactionId)
@@ -140,7 +151,10 @@ export class DeliveryService {
       replyAddress: item.address,
       fileTransfers: signal => this.filesFor(item).outputs(item.message, item.files ?? [], item.taskId ?? item.id, signal),
       sending: async signal => await this.canSend(item, false, signal) && store.claimOutbox(item.id),
-      sent: () => store.setOutboxState(item.id, 'sent'),
+      sent: receipt => store.transaction(() => {
+        store.setOutboxState(item.id, 'sent')
+        this.details.remember(item, receipt)
+      }),
       uncertain: () => { if (store.getOutbox(item.id)?.state === 'sending') store.setOutboxState(item.id, 'unknown') },
     }
   }

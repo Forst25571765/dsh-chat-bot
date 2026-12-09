@@ -69,13 +69,16 @@ test('整条回答只有排版符时仍可送到 QQ', () => {
   assert.equal(qqReplyPolicy().format('###', '会话', { kind: 'answer', chatType: 'direct' }), '###')
 })
 
-test('在展开表格之后按 Unicode 字符限制 QQ 回复长度', async t => {
+test('大表格在 QQ 先显示规模，详细摘要保留表头和示例行', async t => {
   const context = setup(t)
   const header = '长列名'.repeat(9)
   const raw = [`| ${header} | 值 |`, '|---|---|', ...Array(96).fill('| 🙂 | 1 |')].join('\n')
   context.host.onTurn = async () => ({ text: raw })
   const [reply] = await context.deliver([message()])
-  const expanded = Array(96).fill(`${header}：🙂\n值：1`).join('\n\n')
-  assert.ok(reply.text.startsWith(Array.from(expanded).slice(0, 1600).join('') + '\n\n结果较长'))
-  assert.equal(context.store.getTask(requestIdFor(message())).outcome.text, raw)
+  assert.match(reply.text, /表格共 96 行[\s\S]*展开.*详细摘要/)
+  const id = requestIdFor(message())
+  const detail = context.store.getOutbox(id + ':result').detail
+  assert.ok(detail.includes(header + '：🙂，值：1'))
+  assert.ok([...detail].length < 400)
+  assert.equal(context.store.getTask(id).outcome.text, raw)
 })

@@ -44,9 +44,9 @@ export class BotRuntime {
             }
             const files = tracked?.files?.length ? await tracked.fileTransfers!(signal) : []
             const send = tracked?.replyAddress && channel.restore ? channel.restore(tracked.replyAddress) : reply
-            if (text?.trim()) await send(text)
+            const receipt = text?.trim() ? await send(text) : undefined
             if (files.length) await channel.sendFiles!(tracked!.replyAddress!, files, signal)
-            await tracked?.sent()
+            await tracked?.sent(receipt)
           } catch (error) {
             await tracked?.uncertain()
             throw error

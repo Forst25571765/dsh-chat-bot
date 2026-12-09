@@ -9,20 +9,27 @@ export interface ChatMessage {
     readonly threadId?: string;
     readonly senderId: string;
     readonly messageId: string;
+    /** 用户通过平台的回复功能选中的消息。 */
+    readonly quotedReplyId?: string;
     readonly text: string;
     readonly attachments?: readonly FileRef[];
 }
 export interface ReplyContent {
     readonly text: string;
+    /** 引用此回复时可以取回的一条详细摘要。 */
+    readonly detail?: string;
     readonly files?: readonly FileRef[];
     /** 附加到命令回执的权限，首次发送和恢复投递都会复查。 */
     readonly permissions?: readonly string[];
+}
+export interface ReplyReceipt {
+    readonly referenceIds: readonly string[];
 }
 export interface Delivery {
     readonly message: ChatMessage;
     readonly incomingFiles?: readonly IncomingAttachment[];
     readonly replyAddress?: ReplyAddress;
-    reply(text: string): Promise<void>;
+    reply(text: string): Promise<ReplyReceipt | void>;
 }
 /** 可持久化的被动回复地址，恢复时仍使用原消息 ID。 */
 export interface ReplyAddress {
@@ -47,7 +54,7 @@ export interface ChannelAdapter {
     readonly replyPolicy?: ReplyPolicy;
     /** 连接持续到 signal 取消。取消后等待正在处理的消息收尾。 */
     listen(receive: (delivery: Delivery) => Promise<void>, signal: AbortSignal, ready?: () => void): Promise<void>;
-    restore?(address: ReplyAddress): (text: string) => Promise<void>;
+    restore?(address: ReplyAddress): Delivery['reply'];
     /** 可选文件发送能力；核心只传递已授权的内容句柄，不传任意 URL 或本机路径。 */
     sendFiles?(address: ReplyAddress, files: readonly FileTransfer[], signal: AbortSignal): Promise<void>;
 }
@@ -55,7 +62,7 @@ export interface TrackedReply extends ReplyContent {
     readonly replyAddress?: ReplyAddress;
     fileTransfers?(signal: AbortSignal): Promise<readonly FileTransfer[]>;
     sending(signal?: AbortSignal): boolean | void | Promise<boolean | void>;
-    sent(): void | Promise<void>;
+    sent(receipt?: ReplyReceipt | void): void | Promise<void>;
     uncertain(): void | Promise<void>;
 }
 export type MessageHandler = (message: ChatMessage, signal: AbortSignal, context?: MessageContext) => string | TrackedReply | undefined | Promise<string | TrackedReply | undefined>;
@@ -75,7 +82,12 @@ export interface ReplyFormatContext {
 }
 export interface ReplyPolicy {
     format(text: string, sessionId: string, context?: ReplyFormatContext): string;
+    reader?(chatType: ChatMessage['chatType']): AnswerReader | undefined;
     readonly ttlMs?: number;
+}
+export interface AnswerReader {
+    readonly expand: string;
+    read(source: string, question: string, sessionId: string): Pick<ReplyContent, 'text' | 'detail'>;
 }
 export interface ChannelAccessPolicy extends ChannelIdentity {
     readonly enabled?: boolean;

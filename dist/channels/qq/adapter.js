@@ -16,6 +16,15 @@ export class QqAdapter {
         this.logIdentities = logIdentities;
         this.replyPolicy = replyPolicy;
     }
+    async send(target, text) {
+        const response = await this.client.sendText(target, text);
+        const referenceIds = [];
+        if (response?.ext_info?.ref_idx)
+            referenceIds.push('idx:' + response.ext_info.ref_idx);
+        if (response?.id)
+            referenceIds.push('id:' + response.id);
+        return { referenceIds };
+    }
     restore(address) {
         if (address.platform !== 'qq' || address.botId !== this.botId || !address.chatId || !address.messageId
             || !['direct', 'group'].includes(address.chatType)) {
@@ -23,7 +32,7 @@ export class QqAdapter {
         }
         const target = { scope: address.chatType === 'direct' ? 'c2c' : 'group',
             targetId: address.chatId, msgId: address.messageId };
-        return async (text) => { await this.client.sendText(target, text); };
+        return text => this.send(target, text);
     }
     async listen(receive, signal, ready) {
         if (signal.aborted)
@@ -89,6 +98,10 @@ export class QqAdapter {
         // SDK 将原事件的 messageId 作为 msgId 用于被动回复，保留完整的回复地址。
         const replyTarget = { ...target, msgId: target.msgId || event.messageId };
         const timestamp = Date.parse(event.timestamp);
+        const reference = event.raw?.message_reference;
+        const quotedId = reference && typeof reference === 'object' && 'message_id' in reference && typeof reference.message_id === 'string'
+            ? reference.message_id : undefined;
+        const quotedReplyId = event.refMsgIdx ? 'idx:' + event.refMsgIdx : quotedId ? 'id:' + quotedId : undefined;
         return {
             ...(attachments.length ? { incomingFiles: attachments } : {}),
             replyAddress: {
@@ -97,9 +110,10 @@ export class QqAdapter {
             },
             message: {
                 platform: 'qq', botId: this.botId, chatType: direct ? 'direct' : 'group',
-                chatId: target.targetId, senderId: event.senderId, messageId: event.messageId, text
+                chatId: target.targetId, senderId: event.senderId, messageId: event.messageId, text,
+                ...(direct && quotedReplyId ? { quotedReplyId } : {}),
             },
-            reply: async (answer) => { await this.client.sendText(replyTarget, answer); }
+            reply: answer => this.send(replyTarget, answer)
         };
     }
 }
