@@ -11,6 +11,7 @@ import { registerAttachmentReader } from '../host/read-attachment.js';
 import { createCommandRegistry } from '../commands/index.js';
 import { BotStore } from '../storage/bot-store.js';
 import { LocalFileStore } from '../storage/file-store.js';
+import { ManagedDshFiles } from '../host/native-attachments.js';
 import { resolveBotStorePath } from '../storage/location.js';
 import { DshHostGateway } from '../host/dsh-host-gateway.js';
 import { HostInteractions } from '../host/interactions.js';
@@ -25,7 +26,10 @@ export function createBot(options) {
     const router = new SessionRouter(config, options.store, options.gateway);
     const commands = createCommandRegistry({ ...config.commands, prefixes: config.commandPrefixes, memory: config.memory?.enabled, commands: options.commands });
     const application = new BotApplication({ ...options, config, auth, router, commands, replies: channels });
-    const runtime = new BotRuntime(application.handler, { queueKey: message => router.keyFor(message), bypassQueue: message => application.isControlMessage(message) });
+    const runtime = new BotRuntime(application.handler, {
+        queueKey: message => router.keyFor(commands.parse(message.text).kind === 'command' ? { ...message, replyToMessageId: undefined } : message),
+        bypassQueue: message => application.isControlMessage(message) || application.isAttachmentDiscussion(message)
+    });
     return { application, runtime, channels, auth, router, commands,
         async run(signal) {
             commands.seal();
@@ -76,16 +80,23 @@ export async function startDshBot(config, deployments, host, signal, log, option
     let interactions;
     let access;
     let disposeReader;
+    let nativeFiles;
     let fileSweep;
     try {
         const toolRegistry = !options.dshFiles && host.tools?.register ? { register: host.tools.register.bind(host.tools) } : undefined;
         const localFiles = !options.fileStore && toolRegistry ? new LocalFileStore(`${storePath}.attachments`, store) : undefined;
         const fileStore = options.fileStore ?? localFiles;
-        const dshFiles = options.dshFiles ?? (toolRegistry && attachmentReadBridge);
+        let fileService;
+        if (localFiles)
+            nativeFiles = ManagedDshFiles.create(host, localFiles, {
+                open: (message, file, readSignal) => fileService.open(message, file, readSignal),
+            });
+        const dshFiles = options.dshFiles ?? nativeFiles ?? (toolRegistry && attachmentReadBridge);
         if (localFiles) {
             const sweep = (startup = false) => {
                 try {
                     localFiles.sweep(startup);
+                    nativeFiles?.sweep();
                 }
                 catch (error) {
                     log.warn('附件清理失败：' + errorLabel(error));
@@ -95,7 +106,6 @@ export async function startDshBot(config, deployments, host, signal, log, option
             fileSweep = setInterval(sweep, 60_000).unref();
         }
         const contexts = { getReplyContext: id => store.getReplyContext(id), putReplyContext: value => store.putReplyContext(value) };
-        let fileService;
         const bindings = [];
         for (const deployment of deployments.filter(channel => channel.enabled !== false)) {
             let adapter;
@@ -131,7 +141,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
         access = integration.access = new HostAccess(host, store, bot.auth);
         fileService = bot.application.services.files;
         if (toolRegistry)
-            disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files);
+            disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files, nativeFiles);
         log.info('Bot 核心已启动，注册渠道数：' + bindings.length + '。');
         await bot.run(lifetime);
     }
@@ -140,6 +150,7 @@ export async function startDshBot(config, deployments, host, signal, log, option
         clearInterval(fileSweep);
         disposeReader?.();
         access?.close();
+        nativeFiles?.close();
         interactions?.close();
         store.close();
     }

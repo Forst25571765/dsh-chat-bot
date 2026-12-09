@@ -41,6 +41,30 @@ export class LocalFileStore implements FileStore {
     if (file?.id === id) return this.withExpiry(file)
   }
 
+  /** 宿主适配器使用的托管路径，模型输入不能直接指定。 */
+  location(id: string): { directory: string; file: StoredFile } | undefined {
+    const key = id.match(fileIdPattern)?.[1]
+    if (!key) return
+    const stored = this.metadata(key)
+    if (stored?.id !== id) return
+    const file = this.withExpiry(stored)
+    if (file.expiresAt === undefined || file.expiresAt > this.now()) return { directory: join(this.directory, key), file }
+  }
+
+  *ids(): Iterable<string> {
+    let names: string[]
+    try { names = readdirSync(this.directory) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw error
+    }
+    for (const name of names) {
+      if (!storageKeyPattern.test(name)) continue
+      const file = this.metadata(name)
+      if (file) yield file.id
+    }
+  }
+
   async put(request: FileWriteRequest, signal: AbortSignal): Promise<StoredFile> {
     signal.throwIfAborted()
     const key = createHash('sha256').update(request.idempotencyKey).digest('hex')
@@ -65,11 +89,10 @@ export class LocalFileStore implements FileStore {
   }
 
   async open(id: string, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>> {
-    const file = await this.get(id, signal)
-    if (!file || (file.expiresAt !== undefined && file.expiresAt <= this.now())) {
-      throw new BotError('FILE_EXPIRED', '附件已失效，请重新上传。')
-    }
-    return createReadStream(join(this.directory, id.match(fileIdPattern)![1]!, 'content'), { signal })
+    signal.throwIfAborted()
+    const location = this.location(id)
+    if (!location) throw new BotError('FILE_EXPIRED', '附件已失效，请重新上传。')
+    return createReadStream(join(location.directory, 'content'), { signal })
   }
 
   async delete(id: string, signal: AbortSignal): Promise<void> {

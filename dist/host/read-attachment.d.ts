@@ -25,4 +25,6 @@ export interface AttachmentToolRegistry {
         }): boolean;
     }): () => void;
 }
-export declare function registerAttachmentReader(tools: AttachmentToolRegistry, access: HostAccess, files: Pick<FileService, 'open'>): () => void;
+export declare function registerAttachmentReader(tools: AttachmentToolRegistry, access: HostAccess, files: Pick<FileService, 'open'>, native?: {
+    readText(id: string, signal: AbortSignal): Promise<string>;
+}): () => void;

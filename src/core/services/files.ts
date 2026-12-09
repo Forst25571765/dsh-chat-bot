@@ -54,7 +54,12 @@ export class FileService implements FileIngress {
       const stored = await this.storage().get(ref.id, signal)
       signal.throwIfAborted()
       this.auth.require(message, permission)
-      if (!stored || stored.id !== ref.id || !this.owns(stored, message)) throw new BotError('FILE_ACCESS_DENIED', '附件不存在或不属于你在当前聊天中的文件。')
+      if (!stored && permission === 'file.read' && message.replyToMessageId && !message.attachments?.length) {
+        throw new BotError('FILE_EXPIRED', '原附件已失效，请重新上传。')
+      }
+      if (!stored || stored.id !== ref.id || !(permission === 'file.read' ? this.canRead(stored, message) : this.owns(stored, message))) {
+        throw new BotError('FILE_ACCESS_DENIED', '附件不存在或不属于你在当前聊天中的文件。')
+      }
       this.metadata(stored)
       if (!Number.isSafeInteger(stored.sizeBytes) || stored.sizeBytes < 0
         || !Number.isFinite(stored.createdAt) || (stored.expiresAt !== undefined && (!Number.isFinite(stored.expiresAt) || stored.expiresAt <= Date.now()))) {
@@ -73,6 +78,13 @@ export class FileService implements FileIngress {
   private owns(file: StoredFile, message: ChatMessage): boolean {
     const expected = this.scope(message)
     return Boolean(file.scope) && Object.entries(expected).every(([key, value]) => (key === 'threadId' ? file.scope.threadId ?? '' : file.scope[key as keyof FileScope]) === value)
+  }
+
+  private canRead(file: StoredFile, message: ChatMessage): boolean {
+    if (this.owns(file, message)) return true
+    return message.chatType === 'group' && Boolean(file.scope) && file.origin.kind === 'incoming'
+      && file.origin.messageId === message.replyToMessageId && !message.attachments?.length
+      && this.owns(file, { ...message, senderId: file.scope.ownerId })
   }
 
   inputs(message: ChatMessage, refs: readonly FileRef[], signal: AbortSignal): Promise<FileDescriptor[]> {

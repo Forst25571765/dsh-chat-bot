@@ -9,6 +9,8 @@ export interface ChatMessage {
     readonly threadId?: string;
     readonly senderId: string;
     readonly messageId: string;
+    /** 渠道确认的被回复消息 ID。 */
+    readonly replyToMessageId?: string;
     readonly text: string;
     readonly attachments?: readonly FileRef[];
 }

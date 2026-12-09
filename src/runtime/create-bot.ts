@@ -13,6 +13,7 @@ import type { DshGateway } from '../core/ports/backend.js'
 import type { CommandDefinition } from '../core/commands/registry.js'
 import type { CommandContext } from '../core/commands/types.js'
 import type { FileIngress, FileStore } from '../core/ports/files.js'
+import type { FileService } from '../core/services/files.js'
 import { attachmentReadBridge, type DshFileBridge } from '../host/dsh-files.js'
 export type { DshFileBridge } from '../host/dsh-files.js'
 import { HostAccess } from '../host/access.js'
@@ -20,6 +21,7 @@ import { registerAttachmentReader } from '../host/read-attachment.js'
 import { createCommandRegistry } from '../commands/index.js'
 import { BotStore } from '../storage/bot-store.js'
 import { LocalFileStore } from '../storage/file-store.js'
+import { ManagedDshFiles } from '../host/native-attachments.js'
 import { resolveBotStorePath } from '../storage/location.js'
 import { DshHostGateway, type HostSessionController, type HostWorkspaceRegistry } from '../host/dsh-host-gateway.js'
 import { HostInteractions, type HostControlContext } from '../host/interactions.js'
@@ -46,7 +48,9 @@ export function createBot(options: CreateBotOptions) {
   const router = new SessionRouter(config, options.store, options.gateway)
   const commands = createCommandRegistry({ ...config.commands, prefixes: config.commandPrefixes, memory: config.memory?.enabled, commands: options.commands })
   const application = new BotApplication({ ...options, config, auth, router, commands, replies: channels })
-  const runtime = new BotRuntime(application.handler, { queueKey: message => router.keyFor(message), bypassQueue: message => application.isControlMessage(message) })
+  const runtime = new BotRuntime(application.handler, {
+    queueKey: message => router.keyFor(commands.parse(message.text).kind === 'command' ? { ...message, replyToMessageId: undefined } : message),
+    bypassQueue: message => application.isControlMessage(message) || application.isAttachmentDiscussion(message) })
   return { application, runtime, channels, auth, router, commands,
     async run(signal: AbortSignal): Promise<void> {
       commands.seal()
@@ -76,7 +80,8 @@ export function createBot(options: CreateBotOptions) {
   }
 }
 
-export type DshBotHost = HostControlContext & { readonly sessionController: HostSessionController; readonly workspaceRegistry: HostWorkspaceRegistry }
+export type DshBotHost = HostControlContext & { readonly sessionController: HostSessionController; readonly workspaceRegistry: HostWorkspaceRegistry;
+  readonly root?: object; get?(name: string): unknown }
 export type WeixinClientFactory = (config: WeixinConfig) => WeixinClient | Promise<WeixinClient>
 export type ChannelFactory = (config: ChannelDeployment, context: { readonly contexts: ReplyContextRepository; readonly files: FileIngress; readonly log: Log; readonly env: NodeJS.ProcessEnv }) => ChannelAdapter | Promise<ChannelAdapter>
 
@@ -93,22 +98,26 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
   let interactions: HostInteractions | undefined
   let access: HostAccess | undefined
   let disposeReader: (() => void) | undefined
+  let nativeFiles: ManagedDshFiles | undefined
   let fileSweep: ReturnType<typeof setInterval> | undefined
   try {
     const toolRegistry = !options.dshFiles && host.tools?.register ? { register: host.tools.register.bind(host.tools) } : undefined
     const localFiles = !options.fileStore && toolRegistry ? new LocalFileStore(`${storePath}.attachments`, store) : undefined
     const fileStore = options.fileStore ?? localFiles
-    const dshFiles = options.dshFiles ?? (toolRegistry && attachmentReadBridge)
+    let fileService: Pick<FileService, 'open' | 'receive'> | undefined
+    if (localFiles) nativeFiles = ManagedDshFiles.create(host, localFiles, {
+      open: (message, file, readSignal) => fileService!.open(message, file, readSignal),
+    })
+    const dshFiles = options.dshFiles ?? nativeFiles ?? (toolRegistry && attachmentReadBridge)
     if (localFiles) {
       const sweep = (startup = false) => {
-        try { localFiles.sweep(startup) }
+        try { localFiles.sweep(startup); nativeFiles?.sweep() }
         catch (error) { log.warn('附件清理失败：' + errorLabel(error)) }
       }
       sweep(true)
       fileSweep = setInterval(sweep, 60_000).unref()
     }
     const contexts: ReplyContextRepository = { getReplyContext: id => store.getReplyContext(id), putReplyContext: value => store.putReplyContext(value) }
-    let fileService: FileIngress | undefined
     const bindings: ChannelBinding[] = []
     for (const deployment of deployments.filter(channel => channel.enabled !== false)) {
       let adapter: ChannelAdapter
@@ -139,7 +148,7 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore })
     access = integration.access = new HostAccess(host, store, bot.auth)
     fileService = bot.application.services.files
-    if (toolRegistry) disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files)
+    if (toolRegistry) disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files, nativeFiles)
     log.info('Bot 核心已启动，注册渠道数：' + bindings.length + '。')
     await bot.run(lifetime)
   } finally {
@@ -147,6 +156,7 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     clearInterval(fileSweep)
     disposeReader?.()
     access?.close()
+    nativeFiles?.close()
     interactions?.close()
     store.close()
   }

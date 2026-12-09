@@ -3,6 +3,7 @@ import { mkdirSync, chmodSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { BotError } from '../core/errors.js'
+import type { ChatMessage } from '../core/contracts.js'
 
 export type { SessionBinding, TaskRecord, InputQuestion, InteractionRecord, CommandRecord, OutboxRecord } from '../core/ports/repositories.js'
 import type { BotRepository, SessionBinding, TaskRecord, InteractionRecord, CommandRecord, OutboxRecord, EventRecord, MemoryItem, ReplyContextRecord } from '../core/ports/repositories.js'
@@ -172,6 +173,15 @@ export class BotStore implements BotRepository {
   tasksForRoute(key: string): TaskRecord[] {
     return this.db.prepare("SELECT data FROM requests WHERE json_extract(data, '$.routeKey') = ? ORDER BY rowid DESC")
       .all(key).map(row => JSON.parse(String(row.data)) as TaskRecord)
+  }
+
+  attachmentTasksFor(message: ChatMessage): TaskRecord[] {
+    return this.db.prepare(`SELECT data FROM requests WHERE json_extract(data, '$.session.route.attachmentMessageId') IS NOT NULL
+      AND json_extract(data, '$.message.platform') = ? AND json_extract(data, '$.message.botId') = ?
+      AND json_extract(data, '$.message.chatType') = ? AND json_extract(data, '$.message.chatId') = ?
+      AND coalesce(json_extract(data, '$.message.threadId'), '') = ? AND json_extract(data, '$.message.senderId') = ?
+      ORDER BY rowid DESC`).all(message.platform, message.botId, message.chatType, message.chatId, message.threadId ?? '', message.senderId)
+      .map(row => JSON.parse(String(row.data)) as TaskRecord)
   }
 
   recoverableTasks(): TaskRecord[] {

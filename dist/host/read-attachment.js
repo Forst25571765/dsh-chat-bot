@@ -71,7 +71,7 @@ function plainText(bytes, page) {
         throw new BotError('FILE_NO_TEXT', '附件没有可读取的文字。');
     return { text, title: 'UTF-8 文本' };
 }
-export function registerAttachmentReader(tools, access, files) {
+export function registerAttachmentReader(tools, access, files, native) {
     return tools.register({
         name: attachmentReadTool,
         description: '只读当前任务的一个授权附件。使用附件清单里的 fileId。PDF 可指定页码，长内容按返回的 offset 继续读。',
@@ -97,8 +97,20 @@ export function registerAttachmentReader(tools, access, files) {
                 throw new BotError('FILE_READ_FAILED', '附件读取失败，请重新上传。');
             }
             const bytes = Buffer.concat(chunks);
-            const content = bytes.subarray(0, 1024).includes('%PDF-') || file.mediaType === 'application/pdf'
-                ? await pdfPage(bytes, page, signal) : plainText(bytes, page);
+            const pdf = bytes.subarray(0, 1024).includes('%PDF-') || file.mediaType === 'application/pdf';
+            let content;
+            if (pdf)
+                content = await pdfPage(bytes, page, signal);
+            else if (native) {
+                if (page !== 1)
+                    throw new BotError('FILE_PAGE', '文本附件没有页码，请使用 offset 继续读取。');
+                const text = await native.readText(fileId, signal);
+                if (!text.trim())
+                    throw new BotError('FILE_NO_TEXT', '附件没有可读取的文字。');
+                content = { text, title: 'DSH 文本读取' };
+            }
+            else
+                content = plainText(bytes, page);
             signal.throwIfAborted();
             if (access.attachment(agent, fileId).task.requestId !== task.requestId) {
                 throw new BotError('FILE_ACCESS_DENIED', '附件任务已变化，无法返回内容。');

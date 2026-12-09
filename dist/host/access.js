@@ -66,7 +66,7 @@ export class HostAccess {
         }
         const task = tasks[0];
         const actor = this.auth.require(task.message, 'chat.submit');
-        if ((task.session.route.executionMode === 'restricted') === actor.administrator) {
+        if (task.session.route.attachmentMessageId === undefined && (task.session.route.executionMode === 'restricted') === actor.administrator) {
             throw new BotError('HOST_ACCESS_DENIED', '用户身份已变化，请使用新消息进入对应会话。');
         }
         return task;

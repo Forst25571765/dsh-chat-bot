@@ -15,6 +15,7 @@ export declare class FileService implements FileIngress {
     private metadata;
     private resolve;
     private owns;
+    private canRead;
     inputs(message: ChatMessage, refs: readonly FileRef[], signal: AbortSignal): Promise<FileDescriptor[]>;
     outputs(message: ChatMessage, refs: readonly FileRef[], requestId: string, signal: AbortSignal): Promise<FileTransfer[]>;
     private read;

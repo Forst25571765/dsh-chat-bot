@@ -39,6 +39,8 @@ export declare function createBot(options: CreateBotOptions): {
 export type DshBotHost = HostControlContext & {
     readonly sessionController: HostSessionController;
     readonly workspaceRegistry: HostWorkspaceRegistry;
+    readonly root?: object;
+    get?(name: string): unknown;
 };
 export type WeixinClientFactory = (config: WeixinConfig) => WeixinClient | Promise<WeixinClient>;
 export type ChannelFactory = (config: ChannelDeployment, context: {

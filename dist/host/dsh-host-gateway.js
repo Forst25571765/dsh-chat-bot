@@ -1,6 +1,7 @@
 import { BotError } from '../core/errors.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { routeKey } from '../core/session-router.js';
+import { attachmentError } from './dsh-files.js';
 import { sameFileRefs } from '../core/ports/files.js';
 export function object(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -28,6 +29,7 @@ export class DshHostGateway {
     store;
     integration;
     files;
+    submitting = new Set();
     constructor(controller, workspaces, store, integration, files) {
         this.controller = controller;
         this.workspaces = workspaces;
@@ -67,7 +69,10 @@ export class DshHostGateway {
         const { session, message, requestId } = request;
         const route = session.route;
         const inputFiles = request.inputFiles ?? [];
-        if (!sameFileRefs(message.attachments, inputFiles) || (inputFiles.length && !this.files?.prepareInputs)
+        const sharedDiscussion = route.attachmentMessageId !== undefined;
+        const quotedFiles = sharedDiscussion && !message.attachments?.length && inputFiles.length
+            && route.attachmentMessageId === message.replyToMessageId;
+        if ((!sameFileRefs(message.attachments, inputFiles) && !quotedFiles) || (inputFiles.length && !this.files?.prepareInputs)
             || (inputFiles.length && this.files?.readOnDemand && !route.attachmentReading)
             || (inputFiles.length && this.files?.acceptedMediaTypes && inputFiles.some(file => !this.files.acceptedMediaTypes.includes(file.mediaType)))) {
             throw new BotError('FILE_INPUT_UNAVAILABLE', '附件未经过授权文件接口，或 DSH 尚未接入此类文件。');
@@ -100,35 +105,46 @@ export class DshHostGateway {
         if (existing) {
             if (existing.session.sessionId !== session.sessionId || existing.routeKey !== routeKey(route)
                 || existing.message.senderId !== message.senderId || existing.message.text !== message.text
-                || existing.message.messageId !== message.messageId || !sameFileRefs(existing.message.attachments, message.attachments)) {
+                || existing.message.messageId !== message.messageId || existing.message.replyToMessageId !== message.replyToMessageId
+                || !sameFileRefs(existing.message.attachments, message.attachments)) {
                 throw new BotError('REQUEST_CONFLICT', '请求标识已用于另一条任务，已拒绝重复提交。');
             }
             // 包括不确定提交在内，都先查询原回合；绝不改用新的请求 ID 重投。
             return this.ref(existing);
         }
-        for (const pending of this.store.pendingTasksForSession(session.sessionId)) {
-            const snapshot = await this.getTask(this.ref(pending), signal);
-            if (snapshot.state === 'queued' || snapshot.state === 'running' || snapshot.state === 'waiting') {
-                throw new BotError('SESSION_BUSY', '当前会话仍有任务运行或等待交互，请先在 DSH 界面处理。');
+        if (!sharedDiscussion) {
+            for (const pending of this.store.pendingTasksForSession(session.sessionId)) {
+                const snapshot = await this.getTask(this.ref(pending), signal);
+                if (snapshot.state === 'queued' || snapshot.state === 'running' || snapshot.state === 'waiting') {
+                    throw new BotError('SESSION_BUSY', '当前会话仍有任务运行或等待交互，请先在 DSH 界面处理。');
+                }
             }
         }
         const state = await this.controller.state({ sessionId: session.sessionId }, signal);
         this.integration?.access?.prepare(session);
-        if (state.running || state.pendingInput.length || hasQueuedWork(state)) {
+        if (!sharedDiscussion && (state.running || state.pendingInput.length || hasQueuedWork(state))) {
             throw new BotError('SESSION_BUSY', '当前会话仍有任务运行或等待交互，请先在 DSH 界面处理。');
         }
-        const fileContent = inputFiles.length ? await this.files.prepareInputs({ session, requestId, files: inputFiles }, signal) : [];
-        if (!Array.isArray(fileContent) || fileContent.length > 32 || fileContent.some(block => block.type !== 'text' || typeof block.text !== 'string')
-            || Buffer.byteLength(JSON.stringify(fileContent), 'utf8') > 65_536)
-            throw new BotError('FILE_CONTENT_INVALID', '文件桥接内容格式或大小不符合宿主接口约定。');
         const record = {
             requestId, routeKey: routeKey(route), session, message,
             phase: 'prepared', afterSeq: state.cursor, replyAddress: request.replyAddress, createdAt: Date.now(),
             referenceFacts: facts.length ? facts : undefined, inputText: request.inputText,
             inputFiles: inputFiles.length ? inputFiles : undefined, fileScope: scope,
         };
+        this.files?.validateInputs?.(inputFiles);
         this.store.saveTask(record);
+        this.submitting.add(requestId);
+        let submitting = false;
+        let hasNativeInputs = false;
         try {
+            const fileContent = inputFiles.length ? await this.files.prepareInputs({ session, requestId, message, files: inputFiles,
+                includeNative: !binding.attachmentInputsAdmitted }, signal) : [];
+            if (!Array.isArray(fileContent) || fileContent.length > 32 || fileContent.some(block => !block || !(block.type === 'text'
+                ? typeof block.text === 'string' : block.type === 'file' && typeof block.receiptId === 'string' && !!block.receiptId))
+                || Buffer.byteLength(JSON.stringify(fileContent), 'utf8') > 65_536) {
+                throw new BotError('FILE_CONTENT_INVALID', '文件桥接内容格式或大小不符合宿主接口约定。');
+            }
+            hasNativeInputs = fileContent.some(block => block.type === 'file');
             const input = request.inputText ?? message.text;
             const text = message.chatType === 'group'
                 ? `群消息，发送者标识：${JSON.stringify(message.senderId)}\n${input}` : input;
@@ -140,12 +156,26 @@ export class DshHostGateway {
                 content.push(...fileContent);
             }
             content.push({ type: 'text', text });
+            submitting = true;
             await this.controller.prompt({ requestId, sessionId: session.sessionId, mode: 'queue', content }, signal);
         }
-        catch {
+        catch (error) {
+            const refusal = attachmentError(error);
+            if (!submitting || refusal) {
+                const problem = refusal ?? (error instanceof BotError ? error : new BotError('FILE_READ_FAILED', 'DSH 附件准备失败，请重试。'));
+                const task = this.ref(record);
+                this.store.saveTask({ ...this.store.getTask(requestId), phase: 'finished', finishedAt: Date.now(),
+                    outcome: failed(task, problem.code, problem.message) });
+                return task;
+            }
             this.store.saveTask({ ...this.store.getTask(requestId), phase: 'uncertain' });
             throw new BotError('SUBMIT_UNCERTAIN', '任务提交结果待核实，请在 DSH 界面检查；机器人不会自动重复执行。');
         }
+        finally {
+            this.submitting.delete(requestId);
+        }
+        if (hasNativeInputs && sharedDiscussion)
+            this.store.saveBinding?.({ ...binding, attachmentInputsAdmitted: true });
         this.store.saveTask({ ...this.store.getTask(requestId), phase: 'submitted' });
         return this.ref(record);
     }
@@ -188,6 +218,8 @@ export class DshHostGateway {
         const record = this.record(task);
         if (record.phase === 'finished' && record.outcome)
             return record.outcome;
+        if (this.submitting.has(task.runId))
+            return { task, state: 'queued' };
         if ((record.session.route.executionMode === 'restricted' || record.session.route.attachmentReading) && !this.integration?.access) {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', '受限任务缺少执行守卫，已停止恢复。');
         }

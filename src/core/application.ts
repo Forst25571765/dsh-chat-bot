@@ -21,6 +21,7 @@ export interface BotApplicationOptions extends Omit<ServiceDependencies, 'comman
 
 function sameMessage(left: ChatMessage, right: ChatMessage): boolean {
   return requestIdFor(left) === requestIdFor(right) && left.senderId === right.senderId && left.text === right.text
+    && left.replyToMessageId === right.replyToMessageId
     && sameFileRefs(left.attachments, right.attachments)
 }
 
@@ -70,6 +71,11 @@ export class BotApplication {
     return (event?.kind === 'command' || parsed.kind === 'command') && command?.execution !== 'serial'
   }
 
+  isAttachmentDiscussion(message: ChatMessage): boolean {
+    return this.options.commands.parse(message.text).kind === 'text'
+      && this.options.router.routeFor(message).attachmentMessageId !== undefined
+  }
+
   private async handle(message: ChatMessage, signal: AbortSignal, context?: MessageContext): Promise<string | TrackedReply | undefined> {
     if (signal.aborted) return
     const { auth, store, commands } = this.options
@@ -92,12 +98,14 @@ export class BotApplication {
       if (event.kind === 'task') return await this.services.tasks.execute(message, signal, context, event.inputText ?? message.text)
       const command = commands.get(event.commandId ?? (parsed.kind === 'command' ? parsed.command?.id ?? '' : ''))
       const execute = () => this.executeCommand(event, signal, context)
-      return command?.execution === 'serial' ? await execute() : await this.controls.run(this.options.router.keyFor(message), execute)
+      return command?.execution === 'serial' ? await execute()
+        : await this.controls.run(this.options.router.keyFor({ ...message, replyToMessageId: undefined }), execute)
     } catch (error) { return signal.aborted ? undefined : publicError(error) }
   }
 
   private async executeCommand(event: EventRecord, signal: AbortSignal, context?: MessageContext): Promise<TrackedReply | undefined> {
-    const { message, id } = event
+    const { id } = event
+    const message = { ...event.message, replyToMessageId: undefined }
     const { auth, store, router, commands } = this.options
     const key = router.keyFor(message)
     if (store.getTask(id)) throw new BotError('COMMAND_CONFLICT', '该消息标识已用于任务，已拒绝重新解释为控制命令。')

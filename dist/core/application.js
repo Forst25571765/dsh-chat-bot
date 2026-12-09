@@ -11,6 +11,7 @@ import { FileService } from './services/files.js';
 import { sameFileRefs } from './ports/files.js';
 function sameMessage(left, right) {
     return requestIdFor(left) === requestIdFor(right) && left.senderId === right.senderId && left.text === right.text
+        && left.replyToMessageId === right.replyToMessageId
         && sameFileRefs(left.attachments, right.attachments);
 }
 /** 业务入口仅协调核心服务，平台规则和具体宿主由接口注入。 */
@@ -57,6 +58,10 @@ export class BotApplication {
         const command = event?.commandId ? this.options.commands.get(event.commandId) : parsed.kind === 'command' ? parsed.command : undefined;
         return (event?.kind === 'command' || parsed.kind === 'command') && command?.execution !== 'serial';
     }
+    isAttachmentDiscussion(message) {
+        return this.options.commands.parse(message.text).kind === 'text'
+            && this.options.router.routeFor(message).attachmentMessageId !== undefined;
+    }
     async handle(message, signal, context) {
         if (signal.aborted)
             return;
@@ -86,14 +91,16 @@ export class BotApplication {
                 return await this.services.tasks.execute(message, signal, context, event.inputText ?? message.text);
             const command = commands.get(event.commandId ?? (parsed.kind === 'command' ? parsed.command?.id ?? '' : ''));
             const execute = () => this.executeCommand(event, signal, context);
-            return command?.execution === 'serial' ? await execute() : await this.controls.run(this.options.router.keyFor(message), execute);
+            return command?.execution === 'serial' ? await execute()
+                : await this.controls.run(this.options.router.keyFor({ ...message, replyToMessageId: undefined }), execute);
         }
         catch (error) {
             return signal.aborted ? undefined : publicError(error);
         }
     }
     async executeCommand(event, signal, context) {
-        const { message, id } = event;
+        const { id } = event;
+        const message = { ...event.message, replyToMessageId: undefined };
         const { auth, store, router, commands } = this.options;
         const key = router.keyFor(message);
         if (store.getTask(id))

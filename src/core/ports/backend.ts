@@ -12,6 +12,8 @@ export interface ConversationRoute extends Pick<
   readonly executionMode?: 'restricted'
   /** 托管附件在单独的只读会话中按需读取。 */
   readonly attachmentReading?: true
+  /** 只读讨论绑定到最初携带附件的消息。 */
+  readonly attachmentMessageId?: string
 }
 
 export interface CreateSessionRequest {

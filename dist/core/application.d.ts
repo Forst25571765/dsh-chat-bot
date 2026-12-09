@@ -19,6 +19,7 @@ export declare class BotApplication {
     commandAllowed(message: ChatMessage, id: string): boolean;
     private createServices;
     isControlMessage(message: ChatMessage): boolean;
+    isAttachmentDiscussion(message: ChatMessage): boolean;
     private handle;
     private executeCommand;
     recoverOnce(channel: ChannelAdapter, signal: AbortSignal): Promise<void>;

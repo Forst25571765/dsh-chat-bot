@@ -10,6 +10,12 @@ export declare class LocalFileStore implements FileStore {
     private expiresAt;
     private withExpiry;
     get(id: string, signal: AbortSignal): Promise<StoredFile | undefined>;
+    /** 宿主适配器使用的托管路径，模型输入不能直接指定。 */
+    location(id: string): {
+        directory: string;
+        file: StoredFile;
+    } | undefined;
+    ids(): Iterable<string>;
     put(request: FileWriteRequest, signal: AbortSignal): Promise<StoredFile>;
     open(id: string, signal: AbortSignal): Promise<AsyncIterable<Uint8Array>>;
     delete(id: string, signal: AbortSignal): Promise<void>;

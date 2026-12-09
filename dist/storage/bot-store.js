@@ -174,6 +174,14 @@ export class BotStore {
         return this.db.prepare("SELECT data FROM requests WHERE json_extract(data, '$.routeKey') = ? ORDER BY rowid DESC")
             .all(key).map(row => JSON.parse(String(row.data)));
     }
+    attachmentTasksFor(message) {
+        return this.db.prepare(`SELECT data FROM requests WHERE json_extract(data, '$.session.route.attachmentMessageId') IS NOT NULL
+      AND json_extract(data, '$.message.platform') = ? AND json_extract(data, '$.message.botId') = ?
+      AND json_extract(data, '$.message.chatType') = ? AND json_extract(data, '$.message.chatId') = ?
+      AND coalesce(json_extract(data, '$.message.threadId'), '') = ? AND json_extract(data, '$.message.senderId') = ?
+      ORDER BY rowid DESC`).all(message.platform, message.botId, message.chatType, message.chatId, message.threadId ?? '', message.senderId)
+            .map(row => JSON.parse(String(row.data)));
+    }
     recoverableTasks() {
         return this.db.prepare(`SELECT data FROM requests WHERE json_extract(data, '$.phase') != 'finished'
       OR NOT EXISTS (SELECT 1 FROM outbox WHERE outbox.id = requests.id || ':result')`)

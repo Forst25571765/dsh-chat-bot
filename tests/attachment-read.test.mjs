@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -51,8 +51,9 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
   }
   const controller = new AbortController()
   let ingress
-  const running = startDshBot({ workspaceId: 'w1', groupSessionMode: 'shared', dataDir, timeoutMs: 60_000 },
-    [{ ...identity, ownerUserId: 'alice', allowedUserIds: ['bob'], allowedGroupIds: [] }], host, controller.signal, log,
+  const running = startDshBot({ workspaceId: 'w1', groupSessionMode: 'shared', dataDir, timeoutMs: 60_000,
+    commands: { access: { 'task.status': 'user' } } },
+    [{ ...identity, ownerUserId: 'alice', allowedUserIds: ['bob'], allowedGroupIds: ['project', 'other'] }], host, controller.signal, log,
     { factories: { [identity.platform]: (_config, context) => { ingress = context.files; return channel } } })
   t.after(async () => { controller.abort(); await running; rmSync(dataDir, { recursive: true, force: true }) })
   await channel.started.promise
@@ -68,6 +69,9 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
   const pdf = await upload('read', 'report.pdf', pdfWithPages('Page one', 'The budget is 800 yuan.'))
   const text = await upload('read', 'notes.txt', Buffer.from('附件文字可以读取。'))
   const binary = await upload('read', 'unknown.bin', Buffer.from([0xff, 0x00, 0xaa]))
+  const word = await upload('read', 'budget.doc', readFileSync(new URL('./fixtures/budget.doc', import.meta.url)))
+  const cppSource = 'int budget() { return 800; }'
+  const cpp = await upload('read', 'budget.cpp', Buffer.from(cppSource))
 
   const snapshots = []
   host.onTurn = async (_request, session, signal) => {
@@ -76,15 +80,17 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
     const modelArgs = { agent: session.agent, signal }
     await assert.rejects(reader.execute({ fileId: other.id }, modelArgs), /当前任务已获授权/)
     const contents = []
-    for (const [file, page] of [[pdf, 2], [text, 1]]) contents.push(await reader.execute({ fileId: file.id, page }, modelArgs))
+    for (const [file, page] of [[pdf, 2], [text, 1], [cpp, 1]]) contents.push(await reader.execute({ fileId: file.id, page }, modelArgs))
     await assert.rejects(reader.execute({ fileId: binary.id }, modelArgs), /只能读取 UTF-8 文本和有文字层的 PDF/)
+    await assert.rejects(reader.execute({ fileId: word.id }, modelArgs), /只能读取 UTF-8 文本和有文字层的 PDF/)
     return { text: contents.join('\n') }
   }
 
-  await channel.publish({ messageId: 'read', text: '读取预算和备注', attachments: [pdf, text, binary] })
+  await channel.publish({ messageId: 'read', text: '读取预算和备注', attachments: [pdf, text, binary, word, cpp] })
   const attachmentRequest = host.prompts.at(-1)
   assert.notEqual(attachmentRequest.sessionId, operatorSession.id)
   assert.ok(attachmentRequest.content.some(part => part.text.includes(pdf.id)))
+  assert.ok(attachmentRequest.content.some(part => part.text.includes(word.id) && part.text.includes(cpp.id)))
   assert.ok(attachmentRequest.content.every(part => !part.text.includes('The budget is 800 yuan.')))
   assert.deepEqual(snapshots[0].allowed, ['read_attachment'])
   assert.equal(snapshots[0].visible, true)
@@ -93,11 +99,44 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
   const attachmentReply = channel.sent.find(reply => reply.messageId === 'read')
   assert.ok(attachmentReply, '未收到附件消息 read 的回复')
   assert.match(attachmentReply.text, /第 2 \/ 2 页[\s\S]*The budget is 800 yuan\.[\s\S]*附件文字可以读取/)
+  assert.ok(attachmentReply.text.includes(cppSource))
 
   await channel.publish({ messageId: 'retrieve', text: `/result ${attachmentRequest.requestId.slice(-12)}` })
   const retrievedReply = channel.sent.find(reply => reply.messageId === 'retrieve')
   assert.ok(retrievedReply, '未收到查询消息 retrieve 的回复')
   assert.match(retrievedReply.text, /The budget is 800 yuan/)
+
+  const group = { chatType: 'group', chatId: 'project' }
+  const original = { ...source, ...group, messageId: 'group-file', text: 'A 提问预算' }
+  const groupFile = await ingress.receive(original, { sourceId: 'cpp', name: 'group-budget.cpp', mediaType: 'text/x-c++src' },
+    chunks(Buffer.from(cppSource)), signal)
+  host.onTurn = async (request, session, signal) => {
+    const result = await reader.execute({ fileId: groupFile.id }, { agent: session.agent, signal })
+    assert.ok(result.includes(cppSource))
+    if (request.content.at(-1).text.includes('B 问怎么算')) {
+      assert.ok(session.events.some(event => event.data.message?.content?.[0]?.text === 'A 的预算是 800'))
+      return { text: 'B 的结果基于 A 的预算' }
+    }
+    return { text: 'A 的预算是 800' }
+  }
+  await channel.publish({ ...original, attachments: [groupFile] })
+  const firstGroupPrompt = host.prompts.at(-1)
+  const followup = { ...group, senderId: 'bob', messageId: 'group-followup', replyToMessageId: original.messageId, text: 'B 问怎么算' }
+  await channel.publish(followup)
+  assert.equal(host.prompts.at(-1).sessionId, firstGroupPrompt.sessionId)
+  assert.equal(channel.sent.find(reply => reply.messageId === 'group-followup')?.text, 'B 的结果基于 A 的预算')
+  const followupTask = host.prompts.at(-1).requestId.slice(-12)
+  await channel.publish({ ...group, senderId: 'bob', messageId: 'own-status', text: '/status ' + followupTask })
+  assert.match(channel.sent.find(reply => reply.messageId === 'own-status')?.text, /已完成/)
+  await channel.publish({ ...group, senderId: 'bob', messageId: 'other-status', text: '/status ' + firstGroupPrompt.requestId.slice(-12) })
+  assert.match(channel.sent.find(reply => reply.messageId === 'other-status')?.text, /没有找到你/)
+
+  const promptCount = host.prompts.length
+  await channel.publish({ ...followup, messageId: 'cross-group', chatId: 'other' })
+  assert.match(channel.sent.find(reply => reply.messageId === 'cross-group')?.text, /当前聊天找不到被引用的附件/)
+  await channel.publish({ ...followup, messageId: 'bare-reference', replyToMessageId: undefined, attachments: [groupFile] })
+  assert.match(channel.sent.find(reply => reply.messageId === 'bare-reference')?.text, /附件不存在或不属于你/)
+  assert.equal(host.prompts.length, promptCount)
 })
 
 test('原件在活跃任务期间保留，按最后结束时间过期并在重开存储后清除', async t => {

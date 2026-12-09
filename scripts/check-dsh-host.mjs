@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -42,6 +42,8 @@ const { DshConversation, isControlMessage } = await load(join(repo, 'dist', 'han
 const { HostInteractions } = await load(join(repo, 'dist', 'host', 'interactions.js'))
 const { runBot } = await load(join(repo, 'dist', 'core', 'bot.js'))
 const { startDshBot } = await load(join(repo, 'dist', 'runtime', 'create-bot.js'))
+const { LocalFileStore } = await load(join(repo, 'dist', 'storage', 'file-store.js'))
+const { resolveBotStorePath } = await load(join(repo, 'dist', 'storage', 'location.js'))
 const patch = join(dir, 'smoke.patch.yml')
 writeFileSync(patch, '- id: session-telemetry-otel\n  disabled: true\n')
 const requests = []
@@ -57,15 +59,48 @@ let cancelStarted
 let operationCalls = 0
 let nativeReadFileId
 const nativeReadMarker = 'native-reader-content-only-in-stored-file'
+const cppBody = Buffer.from('int attachment_budget() { return 800; }\n')
+const docBody = readFileSync(join(repo, 'tests', 'fixtures', 'budget.doc'))
+const pngBody = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP4z8DAAMIM////ZwAAHu8E/KPItPcAAAAASUVORK5CYII=', 'base64')
+const releaseGroupAnswer = Promise.withResolvers()
+const attachmentSmoke = { dataDir: join(dir, 'attachment-bot'), groupSession: undefined, groupStarted: false }
 const roleChecks = []
 const cancellation = new Promise(resolve => { cancelStarted = resolve })
 
+async function hostUserAttachments(agent, signal) {
+  const address = { kind: 'session', sessionId: agent.id }
+  const { records } = await ctx.sessionController.events({ address, maxMessages: 100 }, signal)
+  return records.findLast(value => value.event.type === 'user/message' && value.event.data.source?.rpcId)
+    ?.event.data.content.filter(part => part.type === 'file' || part.type === 'image') ?? []
+}
+
+async function readWithHostTools(agent, signal, inputs) {
+  const tools = agent.ctx.get('tools')
+  const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal })
+  try {
+    const { results } = await tools.execute({ agent, signal, toolSet, calls: inputs.map(([id, fileId]) => ({
+      type: 'tool-call', id, name: 'read_attachment', arguments: JSON.stringify({ fileId }),
+    })) })
+    return results.map(value => value.result)
+  } finally { toolSet.dispose() }
+}
+
 class Adapter extends LlmAdapter {
-  async listModels(provider) { return [{ provider, id: 'local', name: 'Local smoke model' }] }
+  async listModels(provider) {
+    return ['local', 'text-only'].map(id => ({ provider, id, name: id }))
+  }
   async resolveModel(provider, model) {
-    return { provider, id: model, name: 'Local smoke model', context: { contextWindow: 100_000 }, defaultMaxTokens: 4096 }
+    return { provider, id: model, name: 'Local smoke model', context: { contextWindow: 100_000 },
+      inputModalities: model === 'text-only' ? ['text'] : ['text', 'image'], defaultMaxTokens: 4096 }
   }
   async *stream(options) {
+    try { yield* this.runSmokeModel(options) }
+    catch (error) {
+      if (!options.signal.aborted && error?.code !== 'INTERACTION_INPUT_UNAVAILABLE') console.error('内存模型校验失败：', error)
+      throw error
+    }
+  }
+  async *runSmokeModel(options) {
     requests.push(options)
     // 标题等辅助请求也可能调用模型，答案按输入区分，不依赖总调用次数。
     let text = contains(options, 'second-smoke-input') ? 'real-host-answer-2' : 'real-host-answer-1'
@@ -96,6 +131,50 @@ class Adapter extends LlmAdapter {
         assert.equal(denied.result.isError, true)
         text = read.result.content.find(block => block.type === 'text').text
       } finally { toolSet.dispose() }
+    }
+    if (input?.endsWith('\nnative-group-budget')) {
+      const agent = ctx.agents.requireInitiator()
+      const native = await hostUserAttachments(agent, options.signal)
+      assert.deepEqual(native.map(part => [part.type, part.attachment.name]), [['file', 'budget.cpp'], ['file', 'budget.doc']])
+      for (const [index, original] of [cppBody, docBody].entries()) {
+        const bytes = []
+        for await (const chunk of ctx.attachments.readFileStream(native[index].attachment, options.signal)) bytes.push(Buffer.from(chunk))
+        assert.deepEqual(Buffer.concat(bytes), original, 'DSH 通用附件必须引用未经改动的原件')
+      }
+      const [cpp, doc] = await readWithHostTools(agent, options.signal, [
+        ['group-cpp', attachmentSmoke.cpp.id], ['group-doc', attachmentSmoke.doc.id],
+      ])
+      assert.equal(cpp.isError, false, JSON.stringify(cpp.content))
+      assert.ok(cpp.content[0].text.includes(cppBody.toString().trim()))
+      assert.equal(doc.isError, true)
+      assert.match(doc.content[0].text, /DSH 的文本读取工具无法读取/)
+      attachmentSmoke.groupSession = agent.id
+      attachmentSmoke.groupStarted = true
+      await releaseGroupAnswer.promise
+      text = '程序返回 800。旧版 Word 文件已上传，DSH 文本工具无法读取。'
+    }
+    if (input?.endsWith('\nnative-group-followup')) {
+      const agent = ctx.agents.requireInitiator()
+      assert.equal(agent.id, attachmentSmoke.groupSession)
+      assert.ok(contains(options, '程序返回 800'), '追问必须包含上一位群成员的答案')
+      assert.deepEqual(await hostUserAttachments(agent, options.signal), [], '追问使用历史中的原生附件引用')
+      const [cpp] = await readWithHostTools(agent, options.signal, [['group-cpp-followup', attachmentSmoke.cpp.id]])
+      assert.equal(cpp.isError, false, JSON.stringify(cpp.content))
+      text = '上一轮的 800 来自 C++ 的 return。'
+    }
+    if (input === 'native-image-attachment') {
+      const agent = ctx.agents.requireInitiator()
+      const [image] = await hostUserAttachments(agent, options.signal)
+      assert.equal(image?.type, 'image')
+      assert.ok(options.messages.some(message => message.content?.some(part => part.type === 'image'
+        && part.attachment.attachmentId === image.attachment.attachmentId)))
+      const version = await ctx.attachments.readImageRequest(image.attachment, { width: 2, height: 2, maxBytes: 65_536 }, options.signal)
+      assert.equal(version.width, 2)
+      assert.equal(version.height, 2)
+      assert.ok(version.data.length > 0)
+      attachmentSmoke.imagePath = ctx.attachments.imageHostPath(image.attachment)
+      assert.ok(attachmentSmoke.imagePath?.startsWith(attachmentSmoke.dataDir))
+      text = 'DSH 收到有效的 2×2 图片。'
     }
     if (input === 'approval-smoke-input') {
       const agent = ctx.agents.requireInitiator()
@@ -232,7 +311,7 @@ try {
   let wxReceive, wxListening = false
   const waitFor = async predicate => {
     const deadline = Date.now() + 10_000
-    while (!predicate()) {
+    while (!await predicate()) {
       if (Date.now() > deadline) throw new Error('微信插件装配等待超时')
       await delay(5)
     }
@@ -363,10 +442,27 @@ try {
 
   const attachmentLifetime = new AbortController()
   let receiveAttachmentMessage, fileIngress
-  const attachmentReplies = []
-  const reading = startDshBot({ ...settings, id: 'native-read-attachment', dataDir: join(dir, 'attachment-bot') },
-    [{ platform: 'weixin', accountId: 'native-reader', ownerUserId: 'alice', allowedUserIds: [], allowedGroupIds: [] }],
-    ctx, attachmentLifetime.signal, console, { factories: { weixin(_deployment, { files }) {
+  const attachmentReplies = new Map()
+  const identity = { platform: 'weixin', accountId: 'native-reader' }
+  const attachmentBotId = 'native-read-attachment'
+  let attachmentModel = 'local'
+  const attachmentHost = {
+    root: ctx.root, get: ctx.get.bind(ctx), on: ctx.on.bind(ctx), agents: ctx.agents, tools: ctx.tools,
+    workspaceRegistry: ctx.workspaceRegistry,
+    sessionController: new Proxy(ctx.sessionController, { get(controller, key) {
+      if (key === 'create') return async request => {
+        const session = await controller.create(request)
+        await controller.selectModel({ sessionId: session.sessionId, provider: 'local-smoke', model: attachmentModel })
+        return session
+      }
+      const value = controller[key]
+      return typeof value === 'function' ? value.bind(controller) : value
+    } }),
+  }
+  const reading = startDshBot({ ...settings, id: attachmentBotId, dataDir: attachmentSmoke.dataDir,
+    commands: { access: { 'task.stop': 'user' } } },
+    [{ ...identity, ownerUserId: 'alice', allowedUserIds: ['bob'], allowedGroupIds: ['budget-group', 'other-group'] }],
+    attachmentHost, attachmentLifetime.signal, console, { factories: { weixin(_deployment, { files }) {
       fileIngress = files
       return { async listen(receive, signal, ready) {
         receiveAttachmentMessage = receive
@@ -378,16 +474,80 @@ try {
     await waitFor(() => receiveAttachmentMessage)
     const message = { platform: 'weixin', botId: 'native-reader', chatType: 'direct', chatId: 'alice', senderId: 'alice',
       messageId: 'read-text', text: 'native-read-attachment' }
-    const file = await fileIngress.receive(message, { name: 'memo.txt', mediaType: 'application/octet-stream', sourceId: 'memo' },
-      (async function* () { yield Buffer.from(nativeReadMarker) })(), attachmentLifetime.signal)
+    const upload = (owner, name, bytes, mediaType = 'application/octet-stream') => fileIngress.receive(owner,
+      { name, mediaType, sourceId: name, sizeBytes: bytes.length },
+      (async function* () { yield bytes })(), attachmentLifetime.signal)
+    const publish = async incoming => {
+      await receiveAttachmentMessage({ message: incoming, reply: async text => attachmentReplies.set(incoming.messageId, text) })
+      return attachmentReplies.get(incoming.messageId)
+    }
+    const file = await upload(message, 'memo.txt', Buffer.from(nativeReadMarker))
     nativeReadFileId = file.id
     const previousCalls = operationCalls
-    await receiveAttachmentMessage({ message: { ...message, attachments: [file] }, reply: async text => attachmentReplies.push(text) })
-    assert.match(attachmentReplies[0], new RegExp(nativeReadMarker))
+    assert.match(await publish({ ...message, attachments: [file] }), new RegExp(nativeReadMarker))
     assert.equal(operationCalls, previousCalls)
-  } finally { attachmentLifetime.abort(); await reading }
 
-  console.log('DSH 0.2.2-rc.5 宿主检查通过：命令开放、权限隔离、重启恢复、管理员审批、文字、输入、记忆、附件按需读取及只读守卫正常。')
+    // A 的回复尚未完成时，B 的两个追问排到同一 DSH 会话。B 可独立取消其中一条。
+    const original = { ...message, chatType: 'group', chatId: 'budget-group', messageId: 'group-file', text: 'native-group-budget' }
+    attachmentSmoke.cpp = await upload(original, 'budget.cpp', cppBody, 'text/x-c++src')
+    attachmentSmoke.doc = await upload(original, 'budget.doc', docBody, 'application/msword')
+    const first = publish({ ...original, attachments: [attachmentSmoke.cpp, attachmentSmoke.doc] })
+    await Promise.race([waitFor(() => attachmentSmoke.groupStarted), first.then(text => {
+      if (!attachmentSmoke.groupStarted) throw new Error('附件首轮未读取文件：' + text)
+    })])
+    const followup = { ...original, messageId: 'group-reply', senderId: 'bob', replyToMessageId: original.messageId, text: 'native-group-followup' }
+    const queued = { ...followup, messageId: 'group-cancelled', text: '不得进入模型的已取消任务' }
+    const second = publish(followup)
+    const cancelled = publish(queued)
+    const runId = requestIdFor(queued)
+    await waitFor(async () => {
+      const state = await ctx.sessionController.state({ sessionId: attachmentSmoke.groupSession }, attachmentLifetime.signal)
+      return state.running && state.queue?.some(item => item.rpcId === runId)
+    })
+    const asBob = { ...followup, replyToMessageId: undefined }
+    const firstId = requestIdFor(original)
+    assert.match(await publish({ ...asBob, messageId: 'stop-other', text: '/stop ' + firstId.slice(-12) }), /没有找到你/)
+    assert.match(await publish({ ...asBob, messageId: 'stop-own', text: '/stop ' + runId.slice(-12) }), /已请求停止任务/)
+    releaseGroupAnswer.resolve()
+    assert.match(await first, /程序返回 800。旧版 Word 文件已上传/)
+    assert.equal(await second, '上一轮的 800 来自 C++ 的 return。')
+    assert.match(await cancelled, /已停止/)
+    assert.ok(!requests.some(request => contains(request, '不得进入模型的已取消任务')))
+    assert.match(await publish({ ...followup, chatId: 'other-group', messageId: 'cross-group' }), /找不到被引用的附件消息/)
+
+    const hostImage = (await ctx.attachments.saveImages([{ data: pngBody, mediaType: 'image/png', name: 'host-image.png' }]))[0]
+    const hostImagePath = ctx.attachments.imageHostPath(hostImage)
+    const picture = { ...message, messageId: 'native-image', text: 'native-image-attachment' }
+    const imageFile = await upload(picture, 'sample.png', pngBody)
+    assert.equal(await publish({ ...picture, attachments: [imageFile] }), 'DSH 收到有效的 2×2 图片。')
+    assert.notEqual(attachmentSmoke.imagePath, hostImagePath)
+
+    attachmentModel = 'text-only'
+    const refused = { ...picture, messageId: 'image-on-text-model' }
+    const refusedFile = await upload(refused, 'sample.png', pngBody, 'image/png')
+    assert.match(await publish({ ...refused, attachments: [refusedFile] }), /当前 DSH 模型不支持图片输入/)
+    attachmentSmoke.hostImagePath = hostImagePath
+    attachmentSmoke.imageFile = imageFile
+  } finally {
+    releaseGroupAnswer.resolve()
+    attachmentLifetime.abort()
+    await reading
+  }
+  const attachmentDatabase = resolveBotStorePath(attachmentSmoke.dataDir, attachmentBotId, [identity])
+  const expiredTasks = new BotStore(attachmentDatabase)
+  try {
+    const directory = attachmentDatabase + '.attachments'
+    assert.equal(readdirSync(directory).length, 5, '追问不得另存 .cpp 与 .doc 原件')
+    const files = new LocalFileStore(directory, expiredTasks, () => Date.now() + 25 * 60 * 60 * 1000)
+    assert.equal(existsSync(attachmentSmoke.imagePath), true)
+    files.sweep(true)
+    assert.equal(existsSync(attachmentSmoke.imagePath), false)
+    assert.equal(existsSync(attachmentSmoke.hostImagePath), true, 'Bot 清理不应删除 DSH 自有附件')
+    assert.equal(await files.get(attachmentSmoke.imageFile.id, AbortSignal.timeout(1000)), undefined)
+    assert.deepEqual(readdirSync(directory), [])
+  } finally { expiredTasks.close() }
+
+  console.log('DSH 0.2.2-rc.5 宿主检查通过：.cpp 与 Word 97 .doc 原件上传、DSH 读取反馈、图片输入、群内共享历史、排队取消和过期清理正常。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1

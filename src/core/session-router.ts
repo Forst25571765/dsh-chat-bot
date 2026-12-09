@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { ChatMessage, ChannelAccessPolicy } from './contracts.js'
 import { KeyedQueue } from './queue.js'
 import type { BackendGateway, ConversationRoute, BackendSession } from './ports/backend.js'
-import type { SessionRepository } from './ports/repositories.js'
+import type { BotRepository, SessionRepository } from './ports/repositories.js'
 
 export type GroupSessionMode = 'shared' | 'per-user'
 
@@ -34,6 +34,7 @@ export function routeKey(route: ConversationRoute): string {
     route.chatId, route.threadId ?? '', route.memberId ? 'per-user' : 'shared', route.memberId ?? '',
     ...(route.executionMode === 'restricted' ? ['restricted'] : []),
     ...(route.attachmentReading ? ['attachment-read'] : []),
+    ...(route.attachmentMessageId === undefined ? [] : [route.attachmentMessageId]),
   ])
 }
 
@@ -51,14 +52,34 @@ export class SessionRouter {
 
   constructor(
     readonly policy: SessionPolicy,
-    private readonly store: SessionRepository,
+    private readonly store: SessionRepository & Partial<Pick<BotRepository, 'getEvent'>>,
     private readonly gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>,
   ) {}
 
   setModeResolver(resolve: (message: ChatMessage) => 'restricted' | 'operator'): void { this.modeFor = resolve }
 
   routeFor(message: ChatMessage): ConversationRoute {
-    return this.routeForScope(message, Boolean(message.attachments?.length && this.gateway.fileSupport?.readOnDemand))
+    if (this.gateway.fileSupport?.readOnDemand) {
+      if (message.attachments?.length) return this.discussionRoute(message, message.messageId)
+      if (message.replyToMessageId) {
+        const original = this.quotedEvent(message)
+        if (!original || (original.kind === 'task' && original.message.attachments?.length)) {
+          return this.discussionRoute(message, message.replyToMessageId)
+        }
+      }
+    }
+    return this.routeForScope(message, false)
+  }
+
+  quotedEvent(message: ChatMessage) {
+    if (!message.replyToMessageId) return
+    return this.store.getEvent?.(requestIdFor({ ...message, messageId: message.replyToMessageId }))
+  }
+
+  private discussionRoute(message: ChatMessage, attachmentMessageId: string): ConversationRoute {
+    return { workspaceId: this.policy.workspaceId, platform: message.platform, botId: message.botId,
+      chatType: message.chatType, chatId: message.chatId, threadId: message.threadId,
+      attachmentReading: true, attachmentMessageId }
   }
 
   private routeForScope(message: ChatMessage, attachmentReading: boolean): ConversationRoute {
@@ -73,6 +94,12 @@ export class SessionRouter {
 
   taskKeysFor(message: ChatMessage): readonly string[] {
     return [routeKey(this.routeForScope(message, false)), routeKey(this.routeForScope(message, true))]
+  }
+
+  taskKeyFor(message: ChatMessage, session: BackendSession): string {
+    const anchor = session.route.attachmentMessageId
+    return routeKey(anchor === undefined ? this.routeForScope(message, Boolean(session.route.attachmentReading))
+      : this.discussionRoute(message, anchor))
   }
 
   getOrCreate(message: ChatMessage, signal: AbortSignal): Promise<BackendSession> {

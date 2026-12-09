@@ -9,6 +9,7 @@ export declare class TaskService {
     private readonly delivery;
     private readonly memory;
     private readonly files;
+    private readonly submissions;
     constructor(options: ServiceDependencies, delivery: DeliveryService, memory: MemoryService, files: FileService);
     private owned;
     lookup(message: ChatMessage, id?: string, pinnedTaskId?: string): TaskRecord;

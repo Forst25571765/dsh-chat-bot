@@ -1,7 +1,7 @@
 import type { BackendRepository } from '../core/ports/repositories.js';
 import type { DshCreateSessionRequest, DshGateway, DshInteractionResponse, DshSession, DshSubmitTaskRequest, DshTaskOutcome, DshTaskRef, DshTaskSnapshot } from './dsh-gateway.js';
 import type { HostControlContext, HostInteractions } from './interactions.js';
-import type { DshFileBridge } from './dsh-files.js';
+import { type DshFileBridge, type DshPromptPart } from './dsh-files.js';
 import type { HostAccess } from './access.js';
 export interface HostEvent {
     readonly type: string;
@@ -34,10 +34,7 @@ export interface HostSessionController {
         requestId: string;
         sessionId: string;
         mode: 'queue';
-        content: readonly {
-            type: 'text';
-            text: string;
-        }[];
+        content: readonly DshPromptPart[];
     }, signal: AbortSignal): Promise<{
         accepted: true;
     }>;
@@ -91,6 +88,7 @@ export declare class DshHostGateway implements DshGateway {
     private readonly store;
     private readonly integration?;
     private readonly files?;
+    private readonly submitting;
     constructor(controller: HostSessionController, workspaces: HostWorkspaceRegistry, store: BackendRepository, integration?: {
         readonly host: HostControlContext;
         readonly interactions: HostInteractions;

@@ -42,6 +42,36 @@ export class LocalFileStore {
         if (file?.id === id)
             return this.withExpiry(file);
     }
+    /** 宿主适配器使用的托管路径，模型输入不能直接指定。 */
+    location(id) {
+        const key = id.match(fileIdPattern)?.[1];
+        if (!key)
+            return;
+        const stored = this.metadata(key);
+        if (stored?.id !== id)
+            return;
+        const file = this.withExpiry(stored);
+        if (file.expiresAt === undefined || file.expiresAt > this.now())
+            return { directory: join(this.directory, key), file };
+    }
+    *ids() {
+        let names;
+        try {
+            names = readdirSync(this.directory);
+        }
+        catch (error) {
+            if (error.code === 'ENOENT')
+                return;
+            throw error;
+        }
+        for (const name of names) {
+            if (!storageKeyPattern.test(name))
+                continue;
+            const file = this.metadata(name);
+            if (file)
+                yield file.id;
+        }
+    }
     async put(request, signal) {
         signal.throwIfAborted();
         const key = createHash('sha256').update(request.idempotencyKey).digest('hex');
@@ -71,11 +101,11 @@ export class LocalFileStore {
         }
     }
     async open(id, signal) {
-        const file = await this.get(id, signal);
-        if (!file || (file.expiresAt !== undefined && file.expiresAt <= this.now())) {
+        signal.throwIfAborted();
+        const location = this.location(id);
+        if (!location)
             throw new BotError('FILE_EXPIRED', '附件已失效，请重新上传。');
-        }
-        return createReadStream(join(this.directory, id.match(fileIdPattern)[1], 'content'), { signal });
+        return createReadStream(join(location.directory, 'content'), { signal });
     }
     async delete(id, signal) {
         signal.throwIfAborted();

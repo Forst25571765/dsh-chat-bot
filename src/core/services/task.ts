@@ -10,15 +10,18 @@ import type { MemoryService } from './memory.js'
 import { taskLabel, taskRef } from './task-ref.js'
 import type { FileService } from './files.js'
 import { sameFileRefs } from '../ports/files.js'
+import { KeyedQueue } from '../queue.js'
 
 export class TaskService {
+  private readonly submissions = new KeyedQueue()
+
   constructor(private readonly options: ServiceDependencies, private readonly delivery: DeliveryService, private readonly memory: MemoryService, private readonly files: FileService) {}
 
   private owned(message: ChatMessage, task: TaskRecord, permission = 'task.read'): TaskRecord {
     const { auth, store, router } = this.options
     auth.require(message, permission)
     const saved = store.getTask(task.requestId)
-    if (!saved || !router.taskKeysFor(message).some(key => auth.owns(saved, message, key))) {
+    if (!saved || !auth.owns(saved, message, router.taskKeyFor(message, saved.session))) {
       throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')
     }
     return saved
@@ -40,9 +43,10 @@ export class TaskService {
       if (!task) throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')
       return this.owned(message, task, permission)
     }
-    const taskGroups = router.taskKeysFor(message).map(key => store.tasksForRoute(key).filter(task => auth.owns(task, message, key)))
-    const matches = id ? taskGroups.flat().filter(task => task.requestId === id || task.requestId.endsWith(id))
-      : taskGroups.flatMap(tasks => tasks.slice(0, 1)).sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0))
+    const candidates = [...router.taskKeysFor(message).flatMap(key => store.tasksForRoute(key)), ...(store.attachmentTasksFor?.(message) ?? [])]
+      .filter(task => auth.owns(task, message, router.taskKeyFor(message, task.session)))
+    const matches = id ? candidates.filter(task => task.requestId === id || task.requestId.endsWith(id))
+      : candidates.sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0))
     if (!matches.length) throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')
     if (id && matches.length > 1) throw new BotError('TASK_AMBIGUOUS', '任务 ID 不唯一，请使用完整 ID。')
     return matches[0]!
@@ -93,25 +97,43 @@ export class TaskService {
     if (store.getCommand(requestId)) return '该消息标识已用于控制命令，已拒绝重新解释为任务。'
     const previous = store.getTask(requestId)
     if (previous) {
-      if (previous.message.senderId !== message.senderId || previous.message.text !== message.text || !sameFileRefs(previous.message.attachments, message.attachments)) return '消息标识与原任务不一致，已拒绝处理。'
+      if (previous.message.senderId !== message.senderId || previous.message.text !== message.text
+        || previous.message.replyToMessageId !== message.replyToMessageId
+        || !sameFileRefs(previous.message.attachments, message.attachments)) return '消息标识与原任务不一致，已拒绝处理。'
       const result = store.getOutbox(requestId + ':result')
       if (result && result.state !== 'ready') return
-      if (!router.taskKeysFor(message).some(key => auth.owns(previous, message, key))) return '原消息属于另一会话范围，请查询原任务或发送新的消息。'
+      if (!auth.owns(previous, message, router.taskKeyFor(message, previous.session))) return '原消息属于另一会话范围，请查询原任务或发送新的消息。'
       if (result) return this.delivery.packet(result)
     }
     const timeout = AbortSignal.timeout(config.timeoutMs)
     const operationSignal = AbortSignal.any([signal, timeout])
+    const route = router.routeFor(message)
     try {
-      const refs = message.attachments ?? []
-      const inputFiles = refs.length ? await this.files.inputs(message, refs, operationSignal) : undefined
-      if (inputFiles?.length && (!gateway.fileSupport?.input || (gateway.fileSupport.acceptedMediaTypes
-        && inputFiles.some(file => !gateway.fileSupport!.acceptedMediaTypes!.includes(file.mediaType))))) {
-        throw new BotError('FILE_INPUT_UNAVAILABLE', '当前 DSH 未接入此类文件处理能力，附件尚未提交。')
+      const submit = async () => {
+        operationSignal.throwIfAborted()
+        auth.require(message, 'chat.submit', context?.source)
+        let refs = message.attachments ?? []
+        if (route.attachmentMessageId !== undefined && !refs.length) {
+          const original = router.quotedEvent(message)
+          if (original?.kind !== 'task' || !original.message.attachments?.length) {
+            throw new BotError('FILE_REFERENCE_MISSING', '当前聊天找不到被引用的附件消息，请回复最初发送附件的消息。')
+          }
+          refs = original.message.attachments
+        }
+        const inputFiles = refs.length ? await this.files.inputs(message, refs, operationSignal) : undefined
+        if (inputFiles?.length && (!gateway.fileSupport?.input || (gateway.fileSupport.acceptedMediaTypes
+          && inputFiles.some(file => !gateway.fileSupport!.acceptedMediaTypes!.includes(file.mediaType))))) {
+          throw new BotError('FILE_INPUT_UNAVAILABLE', '当前 DSH 未接入此类文件处理能力，附件尚未提交。')
+        }
+        const session = previous?.session ?? await router.getOrCreate(message, operationSignal)
+        const referenceFacts = session.route.attachmentMessageId !== undefined && message.chatType === 'group'
+          ? undefined : previous?.referenceFacts ?? this.memory.references(message)
+        return gateway.submitTask({ session, message, requestId, replyAddress: context?.replyAddress,
+          referenceFacts, inputFiles, fileScope: this.files.scopeFor(message), inputText: previous?.inputText ?? inputText }, operationSignal)
       }
-      const session = previous?.session ?? await router.getOrCreate(message, operationSignal)
-      const referenceFacts = previous ? previous.referenceFacts : this.memory.references(message)
-      const task = await gateway.submitTask({ session, message, requestId, replyAddress: context?.replyAddress,
-        referenceFacts, inputFiles, fileScope: this.files.scopeFor(message), inputText: previous?.inputText ?? inputText }, operationSignal)
+      // DSH 的 next-turn 队列每回合只取一条输入；这里只串行提交，等待和回复按请求分别处理。
+      const task = route.attachmentMessageId === undefined ? await submit()
+        : await this.submissions.run(router.keyFor(message), submit)
       const outcome = await gateway.waitForTask(task, operationSignal)
       if (signal.aborted) return
       return this.delivery.enqueue(store.getTask(requestId)!, outcome).map(item => this.delivery.packet(item)).find(Boolean)

@@ -6,6 +6,7 @@ export interface SessionBinding {
     readonly session: BackendSession;
     readonly state: 'creating' | 'ready' | 'reset';
     readonly generation?: number;
+    readonly attachmentInputsAdmitted?: true;
 }
 export interface TaskRecord {
     readonly requestId: string;
@@ -116,6 +117,7 @@ export interface BotRepository {
     saveTask(task: TaskRecord): void;
     pendingTasksForSession(sessionId: string): TaskRecord[];
     tasksForRoute(key: string): TaskRecord[];
+    attachmentTasksFor?(message: ChatMessage): TaskRecord[];
     recoverableTasks(): TaskRecord[];
     getInteraction(id: string): InteractionRecord | undefined;
     saveInteraction(value: InteractionRecord): void;
@@ -149,5 +151,5 @@ export type TaskRepository = Pick<BotRepository, 'getTask' | 'saveTask' | 'pendi
 export type MemoryRepository = Pick<BotRepository, 'getMemory' | 'memoriesForScopes' | 'putMemory' | 'deleteMemory'>;
 export type CommandRepository = Pick<BotRepository, 'getCommand' | 'saveCommand' | 'interruptedCommands' | 'getEvent' | 'admitEvent'>;
 export type OutboxRepository = Pick<BotRepository, 'enqueueOutbox' | 'getOutbox' | 'outboxWithState' | 'hasPendingReplies' | 'setOutboxState' | 'claimOutbox'>;
-export type BackendRepository = Pick<BotRepository, 'getBinding' | 'getTask' | 'saveTask' | 'pendingTasksForSession'>;
+export type BackendRepository = Pick<BotRepository, 'getBinding' | 'getTask' | 'saveTask' | 'pendingTasksForSession'> & Partial<Pick<BotRepository, 'saveBinding'>>;
 export type InteractionRepository = Pick<BotRepository, 'getTask' | 'saveTask' | 'pendingTasksForSession' | 'getInteraction' | 'saveInteraction' | 'interactionsForTask'>;

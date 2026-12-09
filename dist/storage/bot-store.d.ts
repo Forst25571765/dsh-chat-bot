@@ -1,3 +1,4 @@
+import type { ChatMessage } from '../core/contracts.js';
 export type { SessionBinding, TaskRecord, InputQuestion, InteractionRecord, CommandRecord, OutboxRecord } from '../core/ports/repositories.js';
 import type { BotRepository, SessionBinding, TaskRecord, InteractionRecord, CommandRecord, OutboxRecord, EventRecord, MemoryItem, ReplyContextRecord } from '../core/ports/repositories.js';
 export interface AttachmentUse {
@@ -21,6 +22,7 @@ export declare class BotStore implements BotRepository {
     saveTask(record: TaskRecord): void;
     pendingTasksForSession(sessionId: string): TaskRecord[];
     tasksForRoute(key: string): TaskRecord[];
+    attachmentTasksFor(message: ChatMessage): TaskRecord[];
     recoverableTasks(): TaskRecord[];
     attachmentUses(fileId?: string): ReadonlyMap<string, AttachmentUse>;
     getInteraction(id: string): InteractionRecord | undefined;

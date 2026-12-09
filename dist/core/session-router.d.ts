@@ -1,6 +1,6 @@
 import type { ChatMessage, ChannelAccessPolicy } from './contracts.js';
 import type { BackendGateway, ConversationRoute, BackendSession } from './ports/backend.js';
-import type { SessionRepository } from './ports/repositories.js';
+import type { BotRepository, SessionRepository } from './ports/repositories.js';
 export type GroupSessionMode = 'shared' | 'per-user';
 export interface SessionPolicy {
     readonly workspaceId: string;
@@ -19,12 +19,15 @@ export declare class SessionRouter {
     private readonly gateway;
     private readonly creationQueue;
     private modeFor?;
-    constructor(policy: SessionPolicy, store: SessionRepository, gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>);
+    constructor(policy: SessionPolicy, store: SessionRepository & Partial<Pick<BotRepository, 'getEvent'>>, gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>);
     setModeResolver(resolve: (message: ChatMessage) => 'restricted' | 'operator'): void;
     routeFor(message: ChatMessage): ConversationRoute;
+    quotedEvent(message: ChatMessage): import("./ports/repositories.js").EventRecord | undefined;
+    private discussionRoute;
     private routeForScope;
     keyFor(message: ChatMessage): string;
     taskKeysFor(message: ChatMessage): readonly string[];
+    taskKeyFor(message: ChatMessage, session: BackendSession): string;
     getOrCreate(message: ChatMessage, signal: AbortSignal): Promise<BackendSession>;
     reset(message: ChatMessage, requestId: string, signal: AbortSignal, assertIdle: (session: BackendSession) => Promise<void>): Promise<void>;
 }

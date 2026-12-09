@@ -20,6 +20,7 @@ export function routeKey(route) {
         route.chatId, route.threadId ?? '', route.memberId ? 'per-user' : 'shared', route.memberId ?? '',
         ...(route.executionMode === 'restricted' ? ['restricted'] : []),
         ...(route.attachmentReading ? ['attachment-read'] : []),
+        ...(route.attachmentMessageId === undefined ? [] : [route.attachmentMessageId]),
     ]);
 }
 /** 与工作区、策略无关的稳定投递身份。旧 qq- 前缀保留兼容，摘要始终包含真实平台和账号。 */
@@ -42,7 +43,27 @@ export class SessionRouter {
     }
     setModeResolver(resolve) { this.modeFor = resolve; }
     routeFor(message) {
-        return this.routeForScope(message, Boolean(message.attachments?.length && this.gateway.fileSupport?.readOnDemand));
+        if (this.gateway.fileSupport?.readOnDemand) {
+            if (message.attachments?.length)
+                return this.discussionRoute(message, message.messageId);
+            if (message.replyToMessageId) {
+                const original = this.quotedEvent(message);
+                if (!original || (original.kind === 'task' && original.message.attachments?.length)) {
+                    return this.discussionRoute(message, message.replyToMessageId);
+                }
+            }
+        }
+        return this.routeForScope(message, false);
+    }
+    quotedEvent(message) {
+        if (!message.replyToMessageId)
+            return;
+        return this.store.getEvent?.(requestIdFor({ ...message, messageId: message.replyToMessageId }));
+    }
+    discussionRoute(message, attachmentMessageId) {
+        return { workspaceId: this.policy.workspaceId, platform: message.platform, botId: message.botId,
+            chatType: message.chatType, chatId: message.chatId, threadId: message.threadId,
+            attachmentReading: true, attachmentMessageId };
     }
     routeForScope(message, attachmentReading) {
         const route = routeFor(message, this.policy);
@@ -54,6 +75,11 @@ export class SessionRouter {
     keyFor(message) { return routeKey(this.routeFor(message)); }
     taskKeysFor(message) {
         return [routeKey(this.routeForScope(message, false)), routeKey(this.routeForScope(message, true))];
+    }
+    taskKeyFor(message, session) {
+        const anchor = session.route.attachmentMessageId;
+        return routeKey(anchor === undefined ? this.routeForScope(message, Boolean(session.route.attachmentReading))
+            : this.discussionRoute(message, anchor));
     }
     getOrCreate(message, signal) {
         const route = this.routeFor(message);
