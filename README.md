@@ -22,6 +22,7 @@
 | `src/core/commands/`、`src/commands/` | 命令注册机制与帮助、会话、任务、交互、记忆命令模块。 |
 | `src/core/session-router.ts`、`src/core/services/` | 会话策略、任务、交互、记忆、投递和恢复服务。 |
 | `src/core/ports/files.ts`、`src/core/services/files.ts`、`src/host/dsh-files.ts` | 托管文件、存储/字节流契约、文件授权及可注入的 DSH 文件桥。 |
+| `src/formatting/markdown.ts` | 从 `dsh-chat-bot/formatting` 导入 `markdownToPlainText(text)` 可获得完整纯文本。需要限制回复长度的渠道可用 `markdownToPlainTextChunks(text)` 逐段读取。 |
 | `src/channels/qq/` | `index.ts` 为入口，`client.ts` 创建 SDK 客户端，`adapter.ts` 转换消息与回复；`types.ts`、`config.ts`、`reply.ts` 分别维护契约、配置和回复策略。 |
 | `src/channels/weixin/` | `index.ts` 为入口，`types.ts` 定义客户端契约，`adapter.ts` 负责消息归一化与私有回复上下文恢复。 |
 | `src/handlers/echo.ts`、`src/handlers/dsh.ts` | 独立联调回复和原 QQ 业务入口的兼容门面。 |
@@ -129,6 +130,8 @@ QQ_REPLY_TTL_MS=240000
 重启后复用活动绑定。任务提交前保存创建意图和请求 ID；同一 QQ 消息使用稳定请求 ID，配置变化不会把原消息解释成新任务。原任务与提交时的 Session 固定关联。QQ 就绪后按 `CHAT_BOT_RECOVERY_INTERVAL_MS` 扫描原任务，查询状态并继续跟踪结果，不重新提交模型任务。待发送结果会原路恢复，已发送和发送结果未知的记录不会自动重发；进程退出时处于“正在发送”的记录在重启后转为未知。
 
 每条消息前台最多等待 120 秒，可将 `CHAT_BOT_TIMEOUT_MS` 调为 1000～600000 毫秒。超时后后台继续查询；超时和插件卸载本身不等于停止宿主任务。长回复超过 1800 个 Unicode 字符时发送节选及 DSH 会话 ID，完整内容仍保存在宿主。
+
+QQ 私聊会把 DSH 回答中的 Markdown 标题和加粗显示为普通文字。表格按行展开，每个值前保留列名，方便在手机上从上往下读。代码示例和文件修改预览可以按原样复制。发送 `/result` 可用同样的排版重看最近一次任务的回答。
 
 恢复只使用原聊天的被动回复地址和消息 ID，不自动转为主动推送。`QQ_REPLY_TTL_MS` 是本地时效预算，默认 240000 毫秒，可设置 1000～300000；实际有效性仍由 QQ 平台决定。上下文过期、历史记录缺少回复地址、当前授权撤销或路由策略不匹配时，不自动发送。`/result` 默认仅 Bot 管理员可用，按命令开放后普通用户也可在原聊天取回本人的文字结果；文件发送仍须声明相应权限。有效交互回答和停止命令会刷新该任务的回复地址，最终结果仍回到同一个聊天。
 

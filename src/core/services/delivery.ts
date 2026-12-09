@@ -1,4 +1,4 @@
-import type { ChatMessage, TrackedReply } from '../contracts.js'
+import type { ChatMessage, ReplyFormatContext, TrackedReply } from '../contracts.js'
 import type { TaskOutcome } from '../ports/backend.js'
 import type { OutboxRecord, TaskRecord } from '../ports/repositories.js'
 import type { ServiceDependencies } from './context.js'
@@ -29,8 +29,19 @@ export class DeliveryService {
     return item.kind === 'command' ? new FileService(this.options.config, auth, this.options.fileStore, this.options.router) : this.files
   }
 
-  format(text: string, sessionId: string, message: ChatMessage): string {
-    return this.options.replies.policy(message).format(text, sessionId)
+  format(text: string, sessionId: string, message: ChatMessage, kind: ReplyFormatContext['kind'] = 'command'): string {
+    return this.options.replies.policy(message).format(text, sessionId, { kind, chatType: message.chatType })
+  }
+
+  formatResult(task: TaskRecord, outcome: Exclude<TaskOutcome, { state: 'waiting' }>): string {
+    let text = outcome.state === 'completed' ? outcome.text : outcome.state === 'cancelled'
+      ? '该任务已停止。' : outcome.error.message
+    if (task.inputUnavailable && outcome.state !== 'cancelled') text = `${inputUnavailableText}\n\n${text}`
+    const active = this.options.store.getBinding(task.routeKey)
+    if (active?.state === 'reset' || (active && active.session.sessionId !== task.session.sessionId)) {
+      text = `任务 ${taskLabel(task)}（原会话）的结果：\n` + text
+    }
+    return this.format(text, task.session.sessionId, task.message, outcome.state === 'completed' ? 'answer' : 'notice')
   }
 
   enqueue(task: TaskRecord, outcome: TaskOutcome): OutboxRecord[] {
@@ -57,15 +68,9 @@ export class DeliveryService {
       return [store.enqueueOutbox({ ...base, id: task.requestId + ':external-wait', kind: 'notice',
         text: '任务正在等待交互，请到 DSH 界面处理。' })]
     }
-    let text = outcome.state === 'completed' ? outcome.text : outcome.state === 'cancelled'
-      ? '该任务已停止。' : outcome.error.message
-    if (task.inputUnavailable && outcome.state !== 'cancelled') text = `${inputUnavailableText}\n\n${text}`
-    const active = store.getBinding(task.routeKey)
-    if (active?.state === 'reset' || (active && active.session.sessionId !== task.session.sessionId)) {
-      text = `任务 ${taskLabel(task)}（原会话）的结果：\n` + text
-    }
     const files = outcome.state === 'completed' ? outcome.files : undefined
-    const item = store.enqueueOutbox({ ...base, files, id: task.requestId + ':result', kind: 'result', text: this.format(text, task.session.sessionId, task.message) })
+    const id = task.requestId + ':result'
+    const item = store.getOutbox(id) ?? store.enqueueOutbox({ ...base, files, id, kind: 'result', text: this.formatResult(task, outcome) })
     if (files?.length && !this.options.replies.canSendFiles?.(task.message)) {
       if (item.state === 'ready') store.setOutboxState(item.id, 'blocked')
       return [store.enqueueOutbox({ ...base, id: task.requestId + ':file-notice', kind: 'notice',

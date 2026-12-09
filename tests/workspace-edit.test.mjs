@@ -7,6 +7,7 @@ import { join, sep } from 'node:path'
 import { startDshBot } from '../dist/runtime/create-bot.js'
 import { FakeChannel, until } from './support/bot-runtime.mjs'
 import { ControlledHost } from './support/controlled-host.mjs'
+import { qqReplyPolicy } from '../dist/channels/qq/reply.js'
 
 async function setup(t, { permissions, timeout = 5000 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'qq-edit-'))
@@ -117,6 +118,20 @@ test('预览后文件变化、过期及越界目标均不会执行替换', async
     assert.doesNotMatch(await send('编辑'), /回复「确认」/)
   }
   assert.equal(writes.length, 0)
+})
+
+test('私聊排版保留修改确认以及 /result 和 /status 中的逐字差异', async t => {
+  const { path, qq, send, args } = await setup(t)
+  qq.replyPolicy = qqReplyPolicy()
+  args.oldText = '## **旧标题**'
+  args.newText = '## **新标题**\n| A | B |\n|---|---|\n| a | b |'
+  writeFileSync(path, args.oldText)
+  const preview = '- ## **旧标题**\n+ ## **新标题**\n+ | A | B |\n+ |---|---|\n+ | a | b |'
+  for (const prompt of ['编辑', '/result', '/status']) {
+    assert.ok((await send(prompt)).includes(preview), prompt)
+  }
+  await send('取消')
+  assert.equal(readFileSync(path, 'utf8'), args.oldText)
 })
 
 test('群聊、普通用户和只获准查阅的管理员均无法执行工作区编辑工具', async t => {
