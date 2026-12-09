@@ -22,7 +22,7 @@ export function createBot(options) {
     const botId = options.config.id ?? 'default';
     const channels = new ChannelRegistry(options.channels);
     const config = { ...options.config, id: botId, channels: channels.policies() };
-    const auth = new AuthorizationService(botId, () => channels.policies());
+    const auth = new AuthorizationService(botId, () => channels.policies(), () => config.history?.grants ?? []);
     const router = new SessionRouter(config, options.store, options.gateway);
     const commands = createCommandRegistry({ ...config.commands, prefixes: config.commandPrefixes, memory: config.memory?.enabled, commands: options.commands });
     const application = new BotApplication({ ...options, config, auth, router, commands, replies: channels });
@@ -134,7 +134,8 @@ export async function startDshBot(config, deployments, host, signal, log, option
             bindings.push({ ...deployment, adapter, authorization: { ...deployment, groupSessionMode: deployment.groupSessionMode ?? config.groupSessionMode } });
         }
         let bot;
-        interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs, task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)), task => bot?.application.commandAllowed(task.message, 'interaction.input') === true);
+        interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs, task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)
+            && bot.auth.canContinue(task.message, task.session)), task => bot?.application.commandAllowed(task.message, 'interaction.input') === true);
         const integration = { host, interactions };
         const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles);
         bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore });

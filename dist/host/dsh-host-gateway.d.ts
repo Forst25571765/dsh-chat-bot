@@ -1,8 +1,9 @@
 import type { BackendRepository } from '../core/ports/repositories.js';
 import type { DshCreateSessionRequest, DshGateway, DshInteractionResponse, DshSession, DshSubmitTaskRequest, DshTaskOutcome, DshTaskRef, DshTaskSnapshot } from './dsh-gateway.js';
-import type { HostControlContext, HostInteractions } from './interactions.js';
+import type { HostAgent, HostControlContext, HostInteractions } from './interactions.js';
 import { type DshFileBridge, type DshPromptPart } from './dsh-files.js';
 import type { HostAccess } from './access.js';
+import { DshSessionHistory } from './session-history.js';
 export interface HostEvent {
     readonly type: string;
     readonly seq: number;
@@ -29,6 +30,17 @@ export interface HostSessionController {
     }): Promise<{
         sessionId: string;
         agentPreset?: string;
+    }>;
+    list?(request: Record<string, never>, signal: AbortSignal): Promise<{
+        items: readonly {
+            readonly sessionId: string;
+            readonly origin?: string;
+        }[];
+    }>;
+    resolveAgent?(sessionId: string): Promise<{
+        agent: HostAgent;
+    } | {
+        error: unknown;
     }>;
     prompt(request: {
         requestId: string;
@@ -80,6 +92,12 @@ export interface HostWorkspaceRegistry {
     get(workspaceId: string): {
         readonly sessionIds: readonly string[];
     } | undefined;
+    list?(): readonly {
+        readonly id: string;
+        readonly title?: string;
+        readonly sessionIds: readonly string[];
+    }[];
+    readonly archivedSessionIds?: readonly string[];
 }
 export declare function object(value: unknown): Record<string, unknown>;
 export declare class DshHostGateway implements DshGateway {
@@ -89,6 +107,7 @@ export declare class DshHostGateway implements DshGateway {
     private readonly integration?;
     private readonly files?;
     private readonly submitting;
+    readonly sessionHistory: DshSessionHistory;
     constructor(controller: HostSessionController, workspaces: HostWorkspaceRegistry, store: BackendRepository, integration?: {
         readonly host: HostControlContext;
         readonly interactions: HostInteractions;
@@ -101,6 +120,8 @@ export declare class DshHostGateway implements DshGateway {
         readOnDemand: true | undefined;
     };
     private assertWorkspace;
+    private assertSession;
+    resumeSession(session: DshSession, signal: AbortSignal): Promise<void>;
     createSession(request: DshCreateSessionRequest, signal: AbortSignal): Promise<DshSession>;
     submitTask(request: DshSubmitTaskRequest, signal: AbortSignal): Promise<DshTaskRef>;
     private ref;
@@ -109,6 +130,7 @@ export declare class DshHostGateway implements DshGateway {
     getTask(task: DshTaskRef, signal: AbortSignal): Promise<DshTaskSnapshot>;
     waitForTask(task: DshTaskRef, signal: AbortSignal): Promise<DshTaskOutcome>;
     isSessionBusy(session: DshSession, signal: AbortSignal): Promise<boolean>;
+    private sessionState;
     cancelTask(task: DshTaskRef, signal: AbortSignal): Promise<void>;
     respondToInteraction(task: DshTaskRef, response: DshInteractionResponse, signal: AbortSignal): Promise<void>;
 }

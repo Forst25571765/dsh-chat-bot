@@ -44,7 +44,7 @@ export function createBot(options: CreateBotOptions) {
   const botId = options.config.id ?? 'default'
   const channels = new ChannelRegistry(options.channels)
   const config = { ...options.config, id: botId, channels: channels.policies() }
-  const auth = new AuthorizationService(botId, () => channels.policies())
+  const auth = new AuthorizationService(botId, () => channels.policies(), () => config.history?.grants ?? [])
   const router = new SessionRouter(config, options.store, options.gateway)
   const commands = createCommandRegistry({ ...config.commands, prefixes: config.commandPrefixes, memory: config.memory?.enabled, commands: options.commands })
   const application = new BotApplication({ ...options, config, auth, router, commands, replies: channels })
@@ -141,7 +141,8 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     }
     let bot: ReturnType<typeof createBot> | undefined
     interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs,
-      task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)),
+      task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)
+        && bot.auth.canContinue(task.message, task.session)),
       task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
     const integration: { host: DshBotHost; interactions: HostInteractions; access?: HostAccess } = { host, interactions }
     const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles)

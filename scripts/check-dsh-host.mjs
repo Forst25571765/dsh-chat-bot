@@ -21,12 +21,14 @@ process.env.DSH_TELEMETRY_DISABLED = '1'
 process.env.QQ_BOT_APP_ID = ''
 process.env.QQ_BOT_APP_SECRET = ''
 process.env.CHAT_BOT_COMMANDS = ''
+process.env.CHAT_BOT_HISTORY = ''
 
 // 不把临时 Web 实例的访问 token 写入检查日志。
 const write = process.stdout.write.bind(process.stdout)
 process.stdout.write = (chunk, ...args) => write(typeof chunk === 'string'
   ? chunk.replace(/([?&]token=)[^\s]+/g, '$1[redacted]') : chunk, ...args)
-const watchdog = setTimeout(() => { console.error('DSH 宿主检查超时。'); process.exit(1) }, 60_000)
+let stage = '启动 Web 宿主'
+const watchdog = setTimeout(() => { console.error('DSH 宿主检查超时：' + stage); process.exit(1) }, 60_000)
 const { runProfile } = await load(join(root, 'lib', 'profile-boot.js'))
 const { loadLayeredEnv } = await load(join(base, 'dsh-app-boot', 'lib', 'index.js'))
 const invocation = join(dir, 'invocation')
@@ -66,6 +68,7 @@ const releaseGroupAnswer = Promise.withResolvers()
 const attachmentSmoke = { dataDir: join(dir, 'attachment-bot'), groupSession: undefined, groupStarted: false }
 const roleChecks = []
 const cancellation = new Promise(resolve => { cancelStarted = resolve })
+const desktopSessionId = 'desktop-history-smoke'
 
 async function hostUserAttachments(agent, signal) {
   const address = { kind: 'session', sessionId: agent.id }
@@ -105,6 +108,25 @@ class Adapter extends LlmAdapter {
     // 标题等辅助请求也可能调用模型，答案按输入区分，不依赖总调用次数。
     let text = contains(options, 'second-smoke-input') ? 'real-host-answer-2' : 'real-host-answer-1'
     const input = inputOf(options)
+    if (input === 'history-desktop-start') text = '原生项目的截止时间是周四下午。'
+    if (input === 'history-mobile-followup' || input === 'history-desktop-followup') {
+      const agent = ctx.agents.requireInitiator()
+      assert.equal(agent.id, desktopSessionId)
+      assert.ok(contains(options, '原生项目的截止时间是周四下午。'))
+      if (input === 'history-desktop-followup') assert.ok(contains(options, '手机接续已完成'))
+      const tools = await agent.ctx.get('tools').execute({ agent, signal: options.signal,
+        calls: [{ type: 'tool-call', id: input, name: 'bot_smoke_operation', arguments: '{}' }] })
+      assert.equal(tools.results[0].result.isError, false)
+      const decision = await agent.ctx.get('approval').request({ agent, toolName: 'smoke-tool',
+        reason: 'history-round-source', signal: options.signal })
+      if (input === 'history-mobile-followup') {
+        assert.equal(decision, 'allowed-once')
+        text = '手机接续已完成'
+      } else {
+        assert.equal(decision, 'rejected')
+        text = '电脑接续已完成'
+      }
+    }
     if (input === 'role-tool-smoke') {
       const agent = ctx.agents.requireInitiator()
       const tools = agent.ctx.get('tools')
@@ -210,6 +232,7 @@ try {
     profile: 'web', patchFiles: [patch], args: ['--no-open', '--port', '0'],
   })
   ctx = runtime.ctx
+  stage = '核心任务与交互'
   assert.equal(typeof ctx.effect, 'function')
   const plugin = await load(join(repo, 'dist', 'index.js'))
   const mounted = ctx.plugin(plugin)
@@ -307,6 +330,7 @@ try {
   assert.equal(restored.length, 1)
   assert.equal(restored[0].target.messageId, 'background')
   // 通过真正的插件入口装配仅微信核心，客户端与模型仍使用内存替身。
+  stage = '真实插件装配与命令授权'
   const wxSent = []
   let wxReceive, wxListening = false
   const waitFor = async predicate => {
@@ -367,7 +391,8 @@ try {
   process.env.CHAT_BOT_WORKSPACE_ID = workspace.id
   process.env.CHAT_BOT_DATA_DIR = join(dir, 'weixin-plugin')
   const wxDeployment = [{ platform: 'weixin', accountId: 'wx-smoke', ownerUserId: 'alice', adminUserIds: [], allowedUserIds: ['alice'],
-    permissions: ['help.read', 'chat.submit', 'session.reset', 'task.read', 'memory.read', 'memory.write', 'file.read', 'file.send'],
+    permissions: ['help.read', 'chat.submit', 'session.reset', 'task.read', 'memory.read', 'memory.write', 'file.read', 'file.send',
+      'history.read', 'session.resume'],
     allowedGroupIds: [], baseURL: 'https://example.invalid', tokenRef: 'SMOKE_WX_TOKEN' }]
   process.env.CHAT_BOT_CHANNELS = JSON.stringify(wxDeployment)
   let wxPlugin = ctx.plugin(plugin)
@@ -429,6 +454,7 @@ try {
   wxReceive = undefined
   wxDeployment[0].adminUserIds = ['bob']
   process.env.CHAT_BOT_CHANNELS = JSON.stringify(wxDeployment)
+  const hostApprovals = ctx.on('approval/request', (request, next) => request.reason === 'history-round-source' ? 'rejected' : next(), { prepend: true })
   wxPlugin = ctx.plugin(plugin)
   await wxPlugin.inertia
   await waitFor(() => wxReceive)
@@ -437,9 +463,44 @@ try {
   assert.equal(roleChecks.at(-1).visible, true)
   assert.notEqual(restrictedSession, roleChecks.at(-1).sessionId)
   assert.equal(await wxSend('approval-smoke-input', 'admin-approval', undefined, 'bob'), 'real-host-approval-allowed-once')
+  assert.match(await wxSend('/history', 'admin-without-history-grant', undefined, 'bob'), /相应授权/)
+
+  // 在另一个工作区预先建立并释放 DSH 原生会话，用 Bot 恢复已落盘的同一 ID。
+  stage = '创建并保存原生桌面会话'
+  const desktopPath = join(dir, 'desktop-workspace')
+  mkdirSync(desktopPath)
+  const desktopWorkspace = await ctx.workspaceRegistry.create(desktopPath)
+  const desktopHandle = await ctx.agents.create({ sessionId: desktopSessionId, meta: { cwd: desktopPath, agentPreset: 'minimal' } })
+  await desktopWorkspace.attachSession(desktopSessionId)
+  await ctx.sessionController.selectModel({ sessionId: desktopSessionId, provider: 'local-smoke', model: 'local' })
+  const desktopPrompt = async input => {
+    await ctx.sessionController.prompt({ sessionId: desktopSessionId, requestId: input, mode: 'queue',
+      content: [{ type: 'text', text: input }] }, AbortSignal.timeout(5000))
+    await ctx.agents.get(desktopSessionId).whenIdle()
+  }
+  await desktopPrompt('history-desktop-start')
+  await ctx.sessionController.rename({ sessionId: desktopSessionId, title: '宿主续聊测试' })
+  await desktopHandle.dispose()
+  assert.equal(ctx.agents.get(desktopSessionId), undefined)
+  stage = '读取已保存的原生会话'
+  const history = await wxSend('/history 今天 宿主续聊测试 --extract 截止时间', 'desktop-history')
+  assert.match(history, /宿主续聊测试/)
+  assert.match(history, /原生项目的截止时间是周四下午/)
+  assert.match(history, new RegExp('ID ' + desktopSessionId))
+  stage = '从 Bot 恢复已保存的原生会话'
+  assert.match(await wxSend('/resume ' + desktopSessionId, 'desktop-resume'), /已切换/)
+  assert.equal(await wxSend('history-mobile-followup', 'desktop-from-mobile'), '手机接续已完成')
+  stage = '从 DSH 端继续 Bot 已接续的回合'
+  try { await desktopPrompt('history-desktop-followup') }
+  finally { hostApprovals() }
+  const nativeTranscript = await ctx.sessionController.events({ address: { kind: 'session', sessionId: desktopSessionId }, maxMessages: 20 },
+    AbortSignal.timeout(5000))
+  assert.ok(nativeTranscript.records.some(({ event }) => event.type === 'assistant/message'
+    && event.data.message.content.some(part => part.type === 'text' && part.text === '电脑接续已完成')))
   await wxPlugin.dispose()
   assert.equal(wxListening, false)
 
+  stage = '附件上传、群聊和清理'
   const attachmentLifetime = new AbortController()
   let receiveAttachmentMessage, fileIngress
   const attachmentReplies = new Map()
@@ -547,7 +608,7 @@ try {
     assert.deepEqual(readdirSync(directory), [])
   } finally { expiredTasks.close() }
 
-  console.log('DSH 0.2.2-rc.5 宿主检查通过：.cpp 与 Word 97 .doc 原件上传、DSH 读取反馈、图片输入、群内共享历史、排队取消和过期清理正常。')
+  console.log('DSH 0.2.2-rc.5 宿主检查通过：原生会话查询和接续、.cpp 与 Word 97 .doc 上传、图片输入、群内共享历史及过期清理正常。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1

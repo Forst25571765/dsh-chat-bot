@@ -52,7 +52,8 @@ export async function setupBot(t, options = {}) {
   const host = options.host ?? new ControlledHost()
   let bot
   const bridge = new HostInteractions(host, store, controller.signal, options.config?.interactionTimeoutMs ?? 1000,
-    task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)),
+    task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)
+      && bot.auth.canContinue(task.message, task.session)),
     task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
   const integration = { host, interactions: bridge }
   const gateway = new DshHostGateway(host, host.workspaces, store, integration, options.dshFiles)

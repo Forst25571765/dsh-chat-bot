@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { ChatMessage, ChannelAccessPolicy } from './contracts.js'
 import { KeyedQueue } from './queue.js'
+import { BotError } from './errors.js'
 import type { BackendGateway, ConversationRoute, BackendSession } from './ports/backend.js'
 import type { BotRepository, SessionRepository } from './ports/repositories.js'
 
@@ -52,7 +53,7 @@ export class SessionRouter {
 
   constructor(
     readonly policy: SessionPolicy,
-    private readonly store: SessionRepository & Partial<Pick<BotRepository, 'getEvent'>>,
+    private readonly store: SessionRepository & Partial<Pick<BotRepository, 'getEvent' | 'sessionHistory'>>,
     private readonly gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>,
   ) {}
 
@@ -92,6 +93,13 @@ export class SessionRouter {
 
   keyFor(message: ChatMessage): string { return routeKey(this.routeFor(message)) }
 
+  currentSession(key: string): BackendSession | undefined {
+    const selected = this.store.sessionHistory?.selectedSession(key)
+    if (selected) return selected
+    const binding = this.store.getBinding(key)
+    return binding?.state === 'ready' ? binding.session : undefined
+  }
+
   taskKeysFor(message: ChatMessage): readonly string[] {
     return [routeKey(this.routeForScope(message, false)), routeKey(this.routeForScope(message, true))]
   }
@@ -107,12 +115,15 @@ export class SessionRouter {
     const key = routeKey(route)
     return this.creationQueue.run(key, async () => {
       signal.throwIfAborted()
+      const selected = this.store.sessionHistory?.selectedSession(key)
+      if (selected) return selected
       let binding = this.store.getBinding(key)
       if (binding?.state === 'ready') return binding.session
       if (!binding || binding.state === 'reset') {
         binding = {
           key, state: 'creating',
           generation: binding?.generation ?? 1,
+          ownerId: route.chatType === 'direct' ? message.senderId : route.memberId,
           session: { route, sessionId: 'bot-session-' + randomUUID(), presetId: this.policy.presetId },
         }
         // 先记录期望 ID，进程在宿主创建后退出也能核对同一创建意图。
@@ -121,7 +132,7 @@ export class SessionRouter {
       const session = await this.gateway.createSession({
         route: binding.session.route, sessionId: binding.session.sessionId, presetId: binding.session.presetId,
       }, signal)
-      this.store.saveBinding({ key, state: 'ready', session, generation: binding.generation ?? 1 })
+      this.store.saveBinding({ ...binding, state: 'ready', session, generation: binding.generation ?? 1 })
       signal.throwIfAborted()
       return session
     })
@@ -132,10 +143,24 @@ export class SessionRouter {
     const key = this.keyFor(message)
     await this.creationQueue.run(key, async () => {
       signal.throwIfAborted()
-      const binding = this.store.getBinding(key)
-      if (binding?.state === 'ready') await assertIdle(binding.session)
+      const current = this.currentSession(key)
+      if (current) await assertIdle(current)
       signal.throwIfAborted()
       this.store.resetBinding(key, requestId)
+    })
+  }
+
+  async resume(message: ChatMessage, requestId: string, signal: AbortSignal,
+    resolve: (current: BackendSession | undefined) => Promise<BackendSession>): Promise<BackendSession> {
+    const history = this.store.sessionHistory
+    if (!history) throw new BotError('HISTORY_UNAVAILABLE', '当前存储未接入会话切换。')
+    const key = this.keyFor(message)
+    return this.creationQueue.run(key, async () => {
+      signal.throwIfAborted()
+      const target = await resolve(this.currentSession(key))
+      signal.throwIfAborted()
+      history.selectSession(key, requestId, target)
+      return target
     })
   }
 }

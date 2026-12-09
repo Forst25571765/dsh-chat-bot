@@ -1,5 +1,8 @@
 import type { ReplyContent } from '../contracts.js';
 export type CommandAccess = 'user' | 'admin';
+export interface CommandReply extends ReplyContent {
+    readonly historyScope?: 'all' | 'own_bot';
+}
 export interface CommandDefinition<Context = unknown> {
     readonly id: string;
     readonly name: string;
@@ -10,7 +13,7 @@ export interface CommandDefinition<Context = unknown> {
     readonly access?: CommandAccess;
     readonly permissions?: readonly string[];
     readonly execution: 'serial' | 'control' | 'idle';
-    execute(context: Context): string | ReplyContent | Promise<string | ReplyContent>;
+    execute(context: Context): string | CommandReply | Promise<string | CommandReply>;
 }
 export type CommandPolicy = Pick<CommandDefinition, 'id' | 'access' | 'permissions'>;
 export type ParsedCommand<Context> = {

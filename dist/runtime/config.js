@@ -52,6 +52,19 @@ export function readCoreBotConfig(env) {
         throw new BotError('CONFIG', '命令配置必须包含合法的 disabled、names、aliases 或 access（user/admin）。');
     }
     const grants = json(env.CHAT_BOT_MEMORY_GRANTS, []);
+    const history = json(value('CHAT_BOT_HISTORY'), {});
+    if (!history || typeof history !== 'object' || Array.isArray(history)
+        || (history.timeZone !== undefined && (typeof history.timeZone !== 'string' || !history.timeZone))
+        || (history.grants !== undefined && (!Array.isArray(history.grants) || history.grants.some(grant => !grant || [grant.platform, grant.accountId, grant.userId].some(id => typeof id !== 'string' || !id || id === '*' || /\s/.test(id))
+            || (grant.resume !== undefined && typeof grant.resume !== 'boolean'))))) {
+        throw new BotError('CONFIG', 'CHAT_BOT_HISTORY 须使用合法的 timeZone 和分渠道账号的 grants。');
+    }
+    try {
+        new Intl.DateTimeFormat('en', { timeZone: history.timeZone }).format();
+    }
+    catch {
+        throw new BotError('CONFIG', 'CHAT_BOT_HISTORY.timeZone 须为有效时区，例如 Asia/Shanghai。');
+    }
     const files = json(env.CHAT_BOT_FILES, {});
     if (!files || typeof files !== 'object' || Array.isArray(files))
         throw new BotError('CONFIG', 'CHAT_BOT_FILES 必须是文件预算配置对象。');
@@ -68,7 +81,7 @@ export function readCoreBotConfig(env) {
         interactionTimeoutMs: duration('CHAT_BOT_INTERACTION_TIMEOUT_MS', 300_000, 1000, 3_600_000),
         recoveryIntervalMs: duration('CHAT_BOT_RECOVERY_INTERVAL_MS', 5000, 100, 60_000),
         commandPrefixes: env.CHAT_BOT_COMMAND_PREFIXES ? env.CHAT_BOT_COMMAND_PREFIXES.split(/[\s,]+/).filter(Boolean) : undefined,
-        commands, files, memory: { enabled: env.CHAT_BOT_MEMORY_ENABLED !== '0', grants,
+        commands, files, history, memory: { enabled: env.CHAT_BOT_MEMORY_ENABLED !== '0', grants,
             maxItems: duration('CHAT_BOT_MEMORY_MAX_ITEMS', 5, 1, 32),
             maxReferenceBytes: duration('CHAT_BOT_MEMORY_MAX_BYTES', 4096, 256, 12_288) },
     };

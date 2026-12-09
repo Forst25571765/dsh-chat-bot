@@ -8,6 +8,7 @@ export interface SessionBinding {
   readonly state: 'creating' | 'ready' | 'reset'
   readonly generation?: number
   readonly attachmentInputsAdmitted?: true
+  readonly ownerId?: string
 }
 
 export interface TaskRecord {
@@ -79,6 +80,7 @@ export interface OutboxRecord {
   readonly files?: readonly FileRef[]
   readonly kind: 'result' | 'interaction' | 'notice' | 'command'
   readonly permissions?: readonly string[]
+  readonly historyScope?: 'all' | 'own_bot'
   readonly state: 'ready' | 'sending' | 'sent' | 'unknown' | 'expired' | 'blocked'
 }
 
@@ -112,7 +114,15 @@ export interface ReplyContextRecord {
   readonly data: string
 }
 
+export interface SessionHistoryRepository {
+  sessionBindings(): readonly SessionBinding[]
+  sessionOwner(binding: SessionBinding): string | undefined
+  selectedSession(key: string): BackendSession | undefined
+  selectSession(key: string, requestId: string, session: BackendSession): void
+}
+
 export interface BotRepository {
+  readonly sessionHistory?: SessionHistoryRepository
   transaction<T>(operation: () => T): T
   getBinding(key: string): SessionBinding | undefined
   bindingForSession(sessionId: string): SessionBinding | undefined
@@ -156,5 +166,5 @@ export type MemoryRepository = Pick<BotRepository, 'getMemory' | 'memoriesForSco
 export type CommandRepository = Pick<BotRepository, 'getCommand' | 'saveCommand' | 'interruptedCommands' | 'getEvent' | 'admitEvent'>
 export type OutboxRepository = Pick<BotRepository, 'enqueueOutbox' | 'getOutbox' | 'outboxWithState' | 'hasPendingReplies' | 'setOutboxState' | 'claimOutbox'>
 export type BackendRepository = Pick<BotRepository, 'getBinding' | 'getTask' | 'saveTask' | 'pendingTasksForSession'>
-  & Partial<Pick<BotRepository, 'saveBinding'>>
+  & Partial<Pick<BotRepository, 'saveBinding' | 'sessionHistory'>>
 export type InteractionRepository = Pick<BotRepository, 'getTask' | 'saveTask' | 'pendingTasksForSession' | 'getInteraction' | 'saveInteraction' | 'interactionsForTask'>

@@ -1,5 +1,6 @@
 import type { ChatMessage, MessageContext } from '../contracts.js'
 import type { SessionService } from '../services/session.js'
+import type { HistoryService } from '../services/history.js'
 import type { TaskService } from '../services/task.js'
 import type { InteractionService } from '../services/interaction.js'
 import type { MemoryService } from '../services/memory.js'
@@ -16,6 +17,7 @@ export interface CommandContext {
   readonly pinnedTaskId?: string
   readonly services: {
     readonly sessions: ServiceAPI<SessionService>
+    readonly history: ServiceAPI<HistoryService>
     readonly tasks: ServiceAPI<TaskService>
     readonly interactions: ServiceAPI<InteractionService>
     readonly memory: ServiceAPI<MemoryService>

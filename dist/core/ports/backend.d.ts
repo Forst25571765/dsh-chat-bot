@@ -23,6 +23,29 @@ export interface BackendSession {
     readonly sessionId: string;
     readonly route: ConversationRoute;
     readonly presetId?: string;
+    readonly resumedBy?: string;
+    /** 原生会话的宿主归属。未登记工作区的原生会话只有会话 ID。 */
+    readonly native?: {
+        readonly workspaceId?: string;
+    };
+}
+export declare function sessionWorkspaceId(session: BackendSession): string;
+export interface HostHistorySession {
+    readonly sessionId: string;
+    readonly workspaceId?: string;
+    readonly workspaceTitle?: string;
+    readonly canResume: boolean;
+}
+export interface HistoryMessage {
+    readonly seq: number;
+    readonly time: number;
+    readonly role: 'user' | 'assistant';
+    readonly text: string;
+}
+export interface SessionHistoryGateway {
+    list(signal: AbortSignal): Promise<readonly HostHistorySession[]>;
+    title(sessionId: string, signal: AbortSignal): Promise<string | undefined>;
+    messages(sessionId: string, signal: AbortSignal, from?: number): Promise<readonly HistoryMessage[]>;
 }
 /** 结果、查询、停止和交互都必须定位到同一个具体回合。 */
 export interface TaskRef {
@@ -108,7 +131,9 @@ export type TaskSnapshot = {
 export interface BackendGateway {
     /** 省略表示不支持文件，调用方必须明确拒绝附件而非只提交正文。 */
     readonly fileSupport?: BackendFileSupport;
+    readonly sessionHistory?: SessionHistoryGateway;
     createSession(request: CreateSessionRequest, signal: AbortSignal): Promise<BackendSession>;
+    resumeSession?(session: BackendSession, signal: AbortSignal): Promise<void>;
     submitTask(request: SubmitTaskRequest, signal: AbortSignal): Promise<TaskRef>;
     getTask(task: TaskRef, signal: AbortSignal): Promise<TaskSnapshot>;
     waitForTask(task: TaskRef, signal: AbortSignal): Promise<TaskOutcome>;

@@ -2,6 +2,8 @@ import type { AuthorizedContext, ChannelAccessPolicy, ChannelIdentity, ChatMessa
 import type { TaskRecord } from './ports/repositories.js'
 import { BotError } from './errors.js'
 import type { CommandPolicy } from './commands/registry.js'
+import type { HistoryGrant } from './config.js'
+import type { BackendSession } from './ports/backend.js'
 
 export const basicPermissions = Object.freeze(['help.read', 'chat.submit', 'session.reset', 'task.read', 'task.stop',
   'interaction.answer', 'memory.read', 'memory.write', 'memory.delete'] as const)
@@ -12,7 +14,12 @@ const messageScope = (message: ChatMessage) => JSON.stringify([message.platform,
 /** 来源账号与业务操作分开校验；管理员身份只来自渠道配置。 */
 export class AuthorizationService {
   private commandScope?: { readonly key: string; readonly command: CommandPolicy }
-  constructor(readonly botId: string, private readonly policies: () => readonly ChannelAccessPolicy[]) {}
+  constructor(readonly botId: string, private readonly policies: () => readonly ChannelAccessPolicy[],
+    private readonly historyGrants: () => readonly HistoryGrant[] = () => []) {}
+
+  isOwner(message: ChatMessage): boolean {
+    return message.senderId === this.policy(message)?.ownerUserId
+  }
 
   isAdministrator(message: ChatMessage): boolean {
     const policy = this.policy(message)
@@ -31,7 +38,7 @@ export class AuthorizationService {
   /** 命令声明的能力只授予本次调用，不改变用户角色或模型工具权限。 */
   forCommand(message: ChatMessage, command: CommandPolicy, source?: ChannelIdentity): AuthorizationService {
     this.authorize(message, source)
-    const scoped = new AuthorizationService(this.botId, this.policies)
+    const scoped = new AuthorizationService(this.botId, this.policies, this.historyGrants)
     scoped.commandScope = { key: messageScope(message), command: { id: command.id,
       access: command.access ?? 'admin', permissions: Object.freeze([...(command.permissions ?? [])]) } }
     scoped.authorize(message, source)
@@ -69,6 +76,18 @@ export class AuthorizationService {
 
   require(message: ChatMessage, permission: string, source?: ChannelIdentity): AuthorizedContext {
     const actor = this.authorize(message, source)
+    if (permission === 'history.read' || permission === 'session.resume') {
+      const permissions = this.policy(message)!.permissions
+      const resume = permission === 'session.resume'
+      const hasGrant = this.isOwner(message) || this.historyGrants().some(grant =>
+        grant.platform === message.platform && grant.accountId === message.botId && grant.userId === message.senderId
+        && (!resume || grant.resume === true))
+      if (message.chatType !== 'direct' || !hasGrant
+        || (permissions && (!permissions.includes('history.read') || (resume && !permissions.includes('session.resume'))))) {
+        throw new BotError('HISTORY_ACCESS', '此功能仅在有相应授权的私聊中可用。')
+      }
+      return actor
+    }
     const declared = this.commandScope?.command.permissions ?? []
     const granted = this.policy(message)!.permissions ?? (actor.administrator
       ? [...basicPermissions, 'file.read', 'file.write', 'file.send', 'file.delete', ...declared] : [...ordinaryPermissions, ...declared])
@@ -81,9 +100,26 @@ export class AuthorizationService {
     try { this.authorize(message); for (const permission of permissions) this.require(message, permission); return true } catch { return false }
   }
 
+  historyScope(message: ChatMessage): 'all' | 'own_bot' {
+    this.require(message, 'history.read')
+    return this.isOwner(message) ? 'all' : 'own_bot'
+  }
+
+  requireResumeAccess(message: ChatMessage, session: BackendSession): void {
+    if (session.resumedBy === undefined) return
+    this.require(message, 'session.resume')
+    if (session.resumedBy !== message.senderId || (session.native && !this.isOwner(message))) {
+      throw new BotError('HISTORY_ACCESS', '当前账号没有继续该会话的权限。')
+    }
+  }
+
+  canContinue(message: ChatMessage, session: BackendSession): boolean {
+    try { this.requireResumeAccess(message, session); return true } catch { return false }
+  }
+
   owns(task: TaskRecord, message: ChatMessage, routeKey: string): boolean {
     return task.routeKey === routeKey && task.message.platform === message.platform && task.message.botId === message.botId
       && task.message.chatType === message.chatType && task.message.chatId === message.chatId
-      && task.message.senderId === message.senderId
+      && task.message.senderId === message.senderId && this.canContinue(message, task.session)
   }
 }

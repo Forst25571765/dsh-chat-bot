@@ -1,5 +1,7 @@
 import { BotError } from '../core/errors.js';
 import { attachmentReadTool } from './dsh-files.js';
+import { object } from './dsh-host-gateway.js';
+import { botRequestId } from './session-history.js';
 const readonlyTools = ['web_search', 'web_fetch'];
 const installed = new WeakMap();
 /** 固定版本 DSH 的作用域限制和最终执行守卫；不依靠模型识别用户角色。 */
@@ -9,6 +11,8 @@ export class HostAccess {
     auth;
     closed = false;
     dispose;
+    stopTracking;
+    nativeTurns = new WeakMap();
     constructor(host, store, auth) {
         this.host = host;
         this.store = store;
@@ -16,9 +20,21 @@ export class HostAccess {
         if (!host.tools?.guard)
             throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少全局工具执行守卫，Bot 未启动。');
         this.dispose = host.tools.guard(execution => {
-            if (!execution.agent || !store.bindingForSession(execution.agent.id))
+            const agent = execution.agent;
+            if (agent && (store.bindingForSession(agent.id) || this.nativeBotTurn(agent)))
+                return this.denial(agent, execution);
+        });
+        this.stopTracking = host.on('session/event', (session, event) => {
+            const id = botRequestId(event);
+            const task = id && store.getTask(id);
+            if (!task || !task.session.native || task.phase === 'finished' || task.session.sessionId !== object(session).id)
                 return;
-            return this.denial(execution.agent, execution);
+            const agent = host.agents.get(task.session.sessionId);
+            if (!agent)
+                return;
+            const boundary = host.agents.turnBoundaryOf(agent.session);
+            if (boundary.openTurnStartSeq !== null)
+                this.nativeTurns.set(agent.session, boundary.lastTurn);
         });
     }
     prepare(session) {
@@ -27,7 +43,7 @@ export class HostAccess {
         if (!agent || !tools || typeof tools.restrict !== 'function' || typeof tools.guard !== 'function' || typeof tools.get !== 'function') {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少当前版本所需的工具隔离接口，已拒绝提交。');
         }
-        const mode = session.route.attachmentReading ? 'attachment' : session.route.executionMode ?? 'operator';
+        const mode = session.native ? 'native' : session.route.attachmentReading ? 'attachment' : session.route.executionMode ?? 'operator';
         const previous = installed.get(agent);
         if (previous) {
             if (previous.mode !== mode)
@@ -41,7 +57,10 @@ export class HostAccess {
             tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) });
         const binding = { owner: this, mode };
         installed.set(agent, binding);
-        tools.guard(execution => binding.owner.denial(agent, execution));
+        tools.guard(execution => {
+            if (binding.mode !== 'native' || binding.owner.nativeBotTurn(agent))
+                return binding.owner.denial(agent, execution);
+        });
     }
     isAttachmentSession(agent) {
         return this.store.bindingForSession(agent.id)?.session.route.attachmentReading === true;
@@ -66,10 +85,24 @@ export class HostAccess {
         }
         const task = tasks[0];
         const actor = this.auth.require(task.message, 'chat.submit');
+        this.auth.requireResumeAccess(task.message, task.session);
         if (task.session.route.attachmentMessageId === undefined && (task.session.route.executionMode === 'restricted') === actor.administrator) {
             throw new BotError('HOST_ACCESS_DENIED', '用户身份已变化，请使用新消息进入对应会话。');
         }
         return task;
+    }
+    nativeBotTurn(agent) {
+        const boundary = this.host.agents.turnBoundaryOf(agent.session);
+        if (boundary.openTurnStartSeq === null)
+            return false;
+        if (this.nativeTurns.get(agent.session) === boundary.lastTurn)
+            return true;
+        // 插件在回合中重载时，仍以该回合的已持久化 Bot 请求为准。
+        if (this.closed || !this.store.pendingTasksForSession(agent.id)
+            .some(task => task.session.native && task.turn === boundary.lastTurn))
+            return false;
+        this.nativeTurns.set(agent.session, boundary.lastTurn);
+        return true;
     }
     denial(agent, execution) {
         try {
@@ -89,5 +122,5 @@ export class HostAccess {
     }
     // 留下拒绝状态，防止卸载时正在运行的任务因移除限制而获得更多能力。
     // 同一 Agent 再次被本插件接管时，prepare 会更新其守卫所有者。
-    close() { this.closed = true; this.dispose(); }
+    close() { this.closed = true; this.stopTracking(); this.dispose(); }
 }

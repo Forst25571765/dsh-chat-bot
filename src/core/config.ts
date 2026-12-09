@@ -14,6 +14,13 @@ export interface MemoryGrant {
   readonly write?: boolean
 }
 
+export interface HistoryGrant {
+  readonly platform: string
+  readonly accountId: string
+  readonly userId: string
+  readonly resume?: boolean
+}
+
 export interface BotConfig extends SessionPolicy {
   readonly id?: string
   readonly dataDir: string
@@ -26,6 +33,7 @@ export interface BotConfig extends SessionPolicy {
   readonly commands?: { readonly disabled?: readonly string[]; readonly names?: Readonly<Record<string, string>>;
     readonly aliases?: Readonly<Record<string, readonly string[]>>; readonly access?: Readonly<Record<string, CommandAccess>> }
   readonly files?: FilePolicy
+  readonly history?: { readonly timeZone?: string; readonly grants?: readonly HistoryGrant[] }
   readonly memory?: {
     readonly enabled?: boolean
     readonly maxItems?: number

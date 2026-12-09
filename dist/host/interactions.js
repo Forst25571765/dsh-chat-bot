@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BotError } from '../core/errors.js';
 import { inputUnavailableText } from '../core/services/interaction.js';
 import { object } from './dsh-host-gateway.js';
+import { botRequestId } from './session-history.js';
 /** 只接管本插件当前回合的请求，其他宿主会话继续交给原应答者。 */
 export class HostInteractions {
     ctx;
@@ -22,15 +23,12 @@ export class HostInteractions {
         this.canAnswer = canAnswer;
         this.disposers = [
             ctx.on('session/event', (session, event) => {
-                const source = event;
-                if (source.type !== 'user/message')
-                    return;
-                const id = object(object(source.data).source).rpcId;
-                if (typeof id !== 'string')
+                const id = botRequestId(event);
+                if (!id)
                     return;
                 const task = store.getTask(id);
                 const sessionId = object(session).id;
-                if (!task || task.session.sessionId !== sessionId)
+                if (!task || task.phase === 'finished' || task.session.sessionId !== sessionId)
                     return;
                 const agent = ctx.agents.get(task.session.sessionId);
                 if (!agent)

@@ -59,8 +59,8 @@ export class DeliveryService {
     let text = outcome.state === 'completed' ? outcome.text : outcome.state === 'cancelled'
       ? '该任务已停止。' : outcome.error.message
     if (task.inputUnavailable && outcome.state !== 'cancelled') text = `${inputUnavailableText}\n\n${text}`
-    const active = store.getBinding(task.routeKey)
-    if (active?.state === 'reset' || (active && active.session.sessionId !== task.session.sessionId)) {
+    const active = this.options.router.currentSession(task.routeKey)
+    if (active ? active.sessionId !== task.session.sessionId : store.getBinding(task.routeKey)?.state === 'reset') {
       text = `任务 ${taskLabel(task)}（原会话）的结果：\n` + text
     }
     const files = outcome.state === 'completed' ? outcome.files : undefined
@@ -78,9 +78,12 @@ export class DeliveryService {
     let auth: AuthorizationService
     try { auth = this.authorizationFor(item) }
     catch { store.setOutboxState(item.id, 'blocked'); return false }
-    const task = item.kind !== 'command' && item.taskId ? store.getTask(item.taskId) : undefined
-    const routeMatches = item.routeKey === (task ? router.taskKeyFor(item.message, task.session) : router.keyFor(item.message))
-    if (!auth.allowed(item.message, item.permissions ?? (item.kind === 'command' ? ['help.read'] : ['task.read'])) || !routeMatches) {
+    const task = item.taskId ? store.getTask(item.taskId) : undefined
+    const routeMatches = item.routeKey === (task && item.kind !== 'command'
+      ? router.taskKeyFor(item.message, task.session) : router.keyFor(item.message))
+    if (!auth.allowed(item.message, item.permissions ?? (item.kind === 'command' ? ['help.read'] : ['task.read'])) || !routeMatches
+      || (task && !auth.canContinue(item.message, task.session))
+      || (item.historyScope && (!auth.allowed(item.message, ['history.read']) || (item.historyScope === 'all' && !auth.isOwner(item.message))))) {
       store.setOutboxState(item.id, 'blocked'); return false
     }
     if (item.interactionId) {

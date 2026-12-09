@@ -8,10 +8,15 @@ const messageScope = (message) => JSON.stringify([message.platform, message.botI
 export class AuthorizationService {
     botId;
     policies;
+    historyGrants;
     commandScope;
-    constructor(botId, policies) {
+    constructor(botId, policies, historyGrants = () => []) {
         this.botId = botId;
         this.policies = policies;
+        this.historyGrants = historyGrants;
+    }
+    isOwner(message) {
+        return message.senderId === this.policy(message)?.ownerUserId;
     }
     isAdministrator(message) {
         const policy = this.policy(message);
@@ -29,7 +34,7 @@ export class AuthorizationService {
     /** 命令声明的能力只授予本次调用，不改变用户角色或模型工具权限。 */
     forCommand(message, command, source) {
         this.authorize(message, source);
-        const scoped = new AuthorizationService(this.botId, this.policies);
+        const scoped = new AuthorizationService(this.botId, this.policies, this.historyGrants);
         scoped.commandScope = { key: messageScope(message), command: { id: command.id,
                 access: command.access ?? 'admin', permissions: Object.freeze([...(command.permissions ?? [])]) } };
         scoped.authorize(message, source);
@@ -71,6 +76,17 @@ export class AuthorizationService {
     }
     require(message, permission, source) {
         const actor = this.authorize(message, source);
+        if (permission === 'history.read' || permission === 'session.resume') {
+            const permissions = this.policy(message).permissions;
+            const resume = permission === 'session.resume';
+            const hasGrant = this.isOwner(message) || this.historyGrants().some(grant => grant.platform === message.platform && grant.accountId === message.botId && grant.userId === message.senderId
+                && (!resume || grant.resume === true));
+            if (message.chatType !== 'direct' || !hasGrant
+                || (permissions && (!permissions.includes('history.read') || (resume && !permissions.includes('session.resume'))))) {
+                throw new BotError('HISTORY_ACCESS', '此功能仅在有相应授权的私聊中可用。');
+            }
+            return actor;
+        }
         const declared = this.commandScope?.command.permissions ?? [];
         const granted = this.policy(message).permissions ?? (actor.administrator
             ? [...basicPermissions, 'file.read', 'file.write', 'file.send', 'file.delete', ...declared] : [...ordinaryPermissions, ...declared]);
@@ -91,9 +107,30 @@ export class AuthorizationService {
             return false;
         }
     }
+    historyScope(message) {
+        this.require(message, 'history.read');
+        return this.isOwner(message) ? 'all' : 'own_bot';
+    }
+    requireResumeAccess(message, session) {
+        if (session.resumedBy === undefined)
+            return;
+        this.require(message, 'session.resume');
+        if (session.resumedBy !== message.senderId || (session.native && !this.isOwner(message))) {
+            throw new BotError('HISTORY_ACCESS', '当前账号没有继续该会话的权限。');
+        }
+    }
+    canContinue(message, session) {
+        try {
+            this.requireResumeAccess(message, session);
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
     owns(task, message, routeKey) {
         return task.routeKey === routeKey && task.message.platform === message.platform && task.message.botId === message.botId
             && task.message.chatType === message.chatType && task.message.chatId === message.chatId
-            && task.message.senderId === message.senderId;
+            && task.message.senderId === message.senderId && this.canContinue(message, task.session);
     }
 }

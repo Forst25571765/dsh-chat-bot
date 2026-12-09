@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { KeyedQueue } from './queue.js';
+import { BotError } from './errors.js';
 /** 会话策略的唯一执行位置：私聊按聊天绑定，群聊按配置共享或按成员隔离。 */
 export function routeFor(message, policy) {
     const mode = policy.channels?.find(value => value.platform === message.platform && value.accountId === message.botId)?.groupSessionMode ?? policy.groupSessionMode;
@@ -73,6 +74,13 @@ export class SessionRouter {
             ...((restricted || attachmentReading) && message.chatType === 'group' ? { memberId: message.senderId } : {}) };
     }
     keyFor(message) { return routeKey(this.routeFor(message)); }
+    currentSession(key) {
+        const selected = this.store.sessionHistory?.selectedSession(key);
+        if (selected)
+            return selected;
+        const binding = this.store.getBinding(key);
+        return binding?.state === 'ready' ? binding.session : undefined;
+    }
     taskKeysFor(message) {
         return [routeKey(this.routeForScope(message, false)), routeKey(this.routeForScope(message, true))];
     }
@@ -86,6 +94,9 @@ export class SessionRouter {
         const key = routeKey(route);
         return this.creationQueue.run(key, async () => {
             signal.throwIfAborted();
+            const selected = this.store.sessionHistory?.selectedSession(key);
+            if (selected)
+                return selected;
             let binding = this.store.getBinding(key);
             if (binding?.state === 'ready')
                 return binding.session;
@@ -93,6 +104,7 @@ export class SessionRouter {
                 binding = {
                     key, state: 'creating',
                     generation: binding?.generation ?? 1,
+                    ownerId: route.chatType === 'direct' ? message.senderId : route.memberId,
                     session: { route, sessionId: 'bot-session-' + randomUUID(), presetId: this.policy.presetId },
                 };
                 // 先记录期望 ID，进程在宿主创建后退出也能核对同一创建意图。
@@ -101,7 +113,7 @@ export class SessionRouter {
             const session = await this.gateway.createSession({
                 route: binding.session.route, sessionId: binding.session.sessionId, presetId: binding.session.presetId,
             }, signal);
-            this.store.saveBinding({ key, state: 'ready', session, generation: binding.generation ?? 1 });
+            this.store.saveBinding({ ...binding, state: 'ready', session, generation: binding.generation ?? 1 });
             signal.throwIfAborted();
             return session;
         });
@@ -110,11 +122,24 @@ export class SessionRouter {
         const key = this.keyFor(message);
         await this.creationQueue.run(key, async () => {
             signal.throwIfAborted();
-            const binding = this.store.getBinding(key);
-            if (binding?.state === 'ready')
-                await assertIdle(binding.session);
+            const current = this.currentSession(key);
+            if (current)
+                await assertIdle(current);
             signal.throwIfAborted();
             this.store.resetBinding(key, requestId);
+        });
+    }
+    async resume(message, requestId, signal, resolve) {
+        const history = this.store.sessionHistory;
+        if (!history)
+            throw new BotError('HISTORY_UNAVAILABLE', '当前存储未接入会话切换。');
+        const key = this.keyFor(message);
+        return this.creationQueue.run(key, async () => {
+            signal.throwIfAborted();
+            const target = await resolve(this.currentSession(key));
+            signal.throwIfAborted();
+            history.selectSession(key, requestId, target);
+            return target;
         });
     }
 }

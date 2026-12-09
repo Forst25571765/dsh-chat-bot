@@ -150,7 +150,7 @@ DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装�
 
 默认同时支持 `/` 和反斜杠，例如 `/new`、`\new`。`CHAT_BOT_COMMAND_PREFIXES` 可覆盖前缀，`CHAT_BOT_COMMANDS` 可以按稳定命令 ID 调整名称、别名、停用及 access；重命名不会改变权限。未知命令返回提示，重复前缀如 `//new` 则把 `/new` 当普通文本交给模型，仍受工具执行限制。
 
-命令的 `access` 支持 `user`（已通过渠道准入的普通用户及管理员）和 `admin`（仅管理员），省略时为 `admin`；内置 `session.new` 明确声明为 `user`。部署配置优先于注册默认值，修改后重启。例如向普通用户开放帮助和本人任务查询，同时保留停止命令仅管理员可用：
+命令的 `access` 支持 `user`（已通过渠道准入的普通用户及管理员）和 `admin`（仅管理员），省略时为 `admin`。`session.new` 支持普通用户，`session.history` 和 `session.resume` 还须通过私聊历史授权。部署配置优先于注册默认值，修改后重启。例如向普通用户开放帮助和本人任务查询，同时保留停止命令仅管理员可用：
 
 ```dotenv
 CHAT_BOT_COMMANDS='{"access":{"session.new":"user","help":"user","task.status":"user","task.stop":"admin"}}'
@@ -195,6 +195,22 @@ const ping: CommandDefinition<CommandContext> = {
 | `/forget 记忆ID` | 删除当前有权修改的记忆，停止后续检索。 |
 
 `/status`、`/stop` 和交互回答绕过普通任务队列，因此任务等待模型或人工输入时仍可处理。`/new` 的切换和命令回执持久化；消息重投不会再次切换或把旧停止请求作用于新任务。中断的控制命令不会在启动时自动重放。
+
+### 从私聊查阅和接续 DSH 会话
+
+| 命令 | 行为 |
+| --- | --- |
+| `/history current` | 查看当前会话的标题、来源、工作区和完整 ID。 |
+| `/history 昨天 项目排期` | 按消息日期与标题或正文关键词查询。日期也可使用「今天」或 `YYYY-MM-DD`。 |
+| `/history 昨天 项目排期 --extract 截止时间` | 能定位时取出原文；有多个结果时提供候选号。 |
+| `/history read <候选号或完整ID> [关键词]` | 读取聊天原文。候选号供原私聊的发起者使用，保存 10 分钟。 |
+| `/resume <完整ID>` | 恢复旧会话，后续普通消息进入原 ID。目标或当前会话忙时提示稍后切换。 |
+
+主人可查询该 Bot 的各渠道历史及相连 DSH 宿主可列出的原生会话，可接续同一私聊中自己创建的普通 Bot 会话和 DSH 可恢复的原生会话。查到其他用户的私聊、共享群聊或附件讨论时可以读取原文。额外管理员与普通用户须单独获得授权，其历史范围仅包括本人通过对应渠道账号创建的个人会话。
+
+`CHAT_BOT_HISTORY` 是可选 JSON 对象。`timeZone` 省略时使用宿主时区。`grants` 的每项填写 `platform`、`accountId`、`userId`，默认授予查询权限，`resume: true` 另外允许切回该用户在同一私聊中创建的普通会话。若渠道配置了权限上限 `permissions`，查询须包含 `history.read`，切换同时须包含 `session.resume`。
+
+在电脑端完成一轮 DSH 工作后，可用手机查询原 ID 并 `/resume`。Bot 连接的 DSH 后台需要在线并能访问原工作目录。两端的消息写入同一历史，审批与补充问题由发起该轮的一端处理。当前选择跨 Bot 重启保存，`/new` 结束本次选择并在下一条普通消息创建新会话。
 
 ### 宿主交互与恢复边界
 

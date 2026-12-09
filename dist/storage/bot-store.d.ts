@@ -1,6 +1,6 @@
 import type { ChatMessage } from '../core/contracts.js';
 export type { SessionBinding, TaskRecord, InputQuestion, InteractionRecord, CommandRecord, OutboxRecord } from '../core/ports/repositories.js';
-import type { BotRepository, SessionBinding, TaskRecord, InteractionRecord, CommandRecord, OutboxRecord, EventRecord, MemoryItem, ReplyContextRecord } from '../core/ports/repositories.js';
+import type { BotRepository, SessionHistoryRepository, SessionBinding, TaskRecord, InteractionRecord, CommandRecord, OutboxRecord, EventRecord, MemoryItem, ReplyContextRecord } from '../core/ports/repositories.js';
 export interface AttachmentUse {
     readonly active: boolean;
     readonly finishedAt?: number;
@@ -13,6 +13,7 @@ export declare class BotStore implements BotRepository {
     constructor(path: string);
     getBinding(key: string): SessionBinding | undefined;
     bindingForSession(sessionId: string): SessionBinding | undefined;
+    readonly sessionHistory: SessionHistoryRepository;
     saveBinding(binding: SessionBinding): void;
     transaction<T>(operation: () => T): T;
     private archiveBinding;

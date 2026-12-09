@@ -45,6 +45,8 @@ export class BotStore {
             this.db.exec(`
         CREATE TABLE IF NOT EXISTS binding_history (session_id TEXT PRIMARY KEY, key TEXT NOT NULL, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS resets (id TEXT PRIMARY KEY, key TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS selected_sessions (key TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS session_switches (id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS interactions (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS interactions_task ON interactions(task_id);
@@ -113,6 +115,45 @@ export class BotStore {
         const row = this.db.prepare('SELECT data FROM bindings WHERE session_id = ? UNION ALL SELECT data FROM binding_history WHERE session_id = ? LIMIT 1').get(sessionId, sessionId);
         return row ? JSON.parse(String(row.data)) : undefined;
     }
+    sessionHistory = {
+        sessionBindings: () => {
+            const rows = this.db.prepare(`
+        SELECT data FROM bindings WHERE json_extract(data, '$.state') = 'ready'
+        UNION ALL SELECT data FROM binding_history WHERE json_extract(data, '$.state') = 'ready'
+      `).all();
+            const bindings = new Map();
+            for (const row of rows) {
+                const binding = JSON.parse(String(row.data));
+                if (!bindings.has(binding.session.sessionId))
+                    bindings.set(binding.session.sessionId, binding);
+            }
+            return [...bindings.values()];
+        },
+        sessionOwner: binding => {
+            const route = binding.session.route;
+            if (route.chatType === 'group')
+                return route.attachmentMessageId === undefined ? route.memberId : undefined;
+            if (binding.ownerId)
+                return binding.ownerId;
+            // 旧私聊绑定没有创建者字段，只有原始回合能证明个人归属。
+            const owners = this.db.prepare(`
+        SELECT DISTINCT json_extract(data, '$.message.senderId') AS sender FROM requests
+        WHERE session_id = ? AND json_extract(data, '$.routeKey') = ?
+        LIMIT 2
+      `).all(binding.session.sessionId, binding.key);
+            return owners.length === 1 && typeof owners[0]?.sender === 'string' ? owners[0].sender : undefined;
+        },
+        selectedSession: key => {
+            const row = this.db.prepare('SELECT data FROM selected_sessions WHERE key = ?').get(key);
+            return row ? JSON.parse(String(row.data)) : undefined;
+        },
+        selectSession: (key, requestId, session) => this.transaction(() => {
+            if (!this.db.prepare('INSERT OR IGNORE INTO session_switches VALUES (?)').run(requestId).changes)
+                return;
+            this.db.prepare(`INSERT INTO selected_sessions VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET data = excluded.data`).run(key, JSON.stringify(session));
+        }),
+    };
     saveBinding(binding) {
         this.transaction(() => {
             const previous = this.getBinding(binding.key);
@@ -145,6 +186,7 @@ export class BotStore {
         this.transaction(() => {
             if (this.db.prepare('SELECT id FROM resets WHERE id = ?').get(requestId))
                 return;
+            this.db.prepare('DELETE FROM selected_sessions WHERE key = ?').run(key);
             const binding = this.getBinding(key);
             if (binding) {
                 this.archiveBinding(binding);

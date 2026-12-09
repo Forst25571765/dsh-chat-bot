@@ -19,15 +19,17 @@ export declare class SessionRouter {
     private readonly gateway;
     private readonly creationQueue;
     private modeFor?;
-    constructor(policy: SessionPolicy, store: SessionRepository & Partial<Pick<BotRepository, 'getEvent'>>, gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>);
+    constructor(policy: SessionPolicy, store: SessionRepository & Partial<Pick<BotRepository, 'getEvent' | 'sessionHistory'>>, gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>);
     setModeResolver(resolve: (message: ChatMessage) => 'restricted' | 'operator'): void;
     routeFor(message: ChatMessage): ConversationRoute;
     quotedEvent(message: ChatMessage): import("./ports/repositories.js").EventRecord | undefined;
     private discussionRoute;
     private routeForScope;
     keyFor(message: ChatMessage): string;
+    currentSession(key: string): BackendSession | undefined;
     taskKeysFor(message: ChatMessage): readonly string[];
     taskKeyFor(message: ChatMessage, session: BackendSession): string;
     getOrCreate(message: ChatMessage, signal: AbortSignal): Promise<BackendSession>;
     reset(message: ChatMessage, requestId: string, signal: AbortSignal, assertIdle: (session: BackendSession) => Promise<void>): Promise<void>;
+    resume(message: ChatMessage, requestId: string, signal: AbortSignal, resolve: (current: BackendSession | undefined) => Promise<BackendSession>): Promise<BackendSession>;
 }

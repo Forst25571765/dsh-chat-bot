@@ -129,6 +129,7 @@ export class TaskService {
                     throw new BotError('FILE_INPUT_UNAVAILABLE', '当前 DSH 未接入此类文件处理能力，附件尚未提交。');
                 }
                 const session = previous?.session ?? await router.getOrCreate(message, operationSignal);
+                auth.requireResumeAccess(message, session);
                 const referenceFacts = session.route.attachmentMessageId !== undefined && message.chatType === 'group'
                     ? undefined : previous?.referenceFacts ?? this.memory.references(message);
                 return gateway.submitTask({ session, message, requestId, replyAddress: context?.replyAddress,

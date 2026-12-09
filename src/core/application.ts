@@ -1,12 +1,13 @@
-import type { ChannelAdapter, ChatMessage, MessageContext, MessageHandler, ReplyContent, TrackedReply } from './contracts.js'
+import type { ChannelAdapter, ChatMessage, MessageContext, MessageHandler, TrackedReply } from './contracts.js'
 import { BotError, publicError } from './errors.js'
 import { KeyedQueue } from './queue.js'
 import { requestIdFor } from './session-router.js'
-import type { CommandRegistry } from './commands/registry.js'
+import type { CommandRegistry, CommandReply } from './commands/registry.js'
 import type { CommandContext } from './commands/types.js'
 import type { CommandRecord, EventRecord } from './ports/repositories.js'
 import type { ServiceDependencies } from './services/context.js'
 import { SessionService } from './services/session.js'
+import { HistoryService, type HistoryChoices } from './services/history.js'
 import { TaskService } from './services/task.js'
 import { InteractionService } from './services/interaction.js'
 import { MemoryService } from './services/memory.js'
@@ -32,6 +33,7 @@ export class BotApplication {
   readonly delivery: DeliveryService
   readonly recovery: RecoveryService
   private readonly controls = new KeyedQueue()
+  private readonly historyChoices: HistoryChoices = new Map()
 
   constructor(readonly options: BotApplicationOptions) {
     options.store.bindBotIdentity(options.auth.botId, options.auth.identities())
@@ -59,7 +61,8 @@ export class BotApplication {
     const dependencies: ServiceDependencies = { ...this.options, auth, commandLink: (id, args) => this.options.commands.render(id, args),
       commandAllowed: (message, id) => this.commandAllowed(message, id) }
     const memory = new MemoryService(dependencies)
-    return { memory, files, sessions: new SessionService(dependencies), tasks: new TaskService(dependencies, this.delivery, memory, files),
+    return { memory, files, sessions: new SessionService(dependencies), history: new HistoryService(dependencies, this.historyChoices),
+      tasks: new TaskService(dependencies, this.delivery, memory, files),
       interactions: new InteractionService(dependencies) }
   }
 
@@ -118,7 +121,7 @@ export class BotApplication {
     let record: CommandRecord = existing ?? { id, routeKey: key, message, replyAddress: context?.replyAddress,
       phase: 'pending', commandId: event.commandId, args: event.args }
     store.saveCommand(record)
-    let result: string | ReplyContent
+    let result: string | CommandReply
     let permissions: readonly string[] = []
     try {
       if (!command) throw new BotError('COMMAND_UNKNOWN', '该命令未注册或已停用，请查看可用命令。')
@@ -137,8 +140,10 @@ export class BotApplication {
     }
     const text = typeof result === 'string' ? result : result.text
     const files = typeof result === 'string' ? undefined : result.files
+    const historyScope = typeof result === 'string' ? undefined : result.historyScope
     const item = store.enqueueOutbox({ id, routeKey: key, message, address: context?.replyAddress ?? record.replyAddress,
-      taskId: record.taskId, files, text: this.delivery.format(text, store.getBinding(key)?.session.sessionId ?? '原会话', message), kind: 'command', state: 'ready', permissions })
+      taskId: record.taskId, files, historyScope, text: this.delivery.format(text, router.currentSession(key)?.sessionId ?? '原会话', message),
+      kind: 'command', state: 'ready', permissions })
     store.saveCommand({ ...record, permissions, phase: 'done' })
     return this.delivery.packet(item)
   }

@@ -4,6 +4,8 @@ import type { BackendSession } from '../core/ports/backend.js'
 import type { BotRepository } from '../core/ports/repositories.js'
 import type { HostAgent, HostControlContext } from './interactions.js'
 import { attachmentReadTool } from './dsh-files.js'
+import { object, type HostEvent } from './dsh-host-gateway.js'
+import { botRequestId } from './session-history.js'
 
 interface Execution { readonly name: string; readonly agent?: HostAgent }
 export interface HostScopedTools {
@@ -15,7 +17,7 @@ export interface HostScopedTools {
 const readonlyTools = ['web_search', 'web_fetch'] as const
 interface InstalledAccess {
   owner: HostAccess
-  readonly mode: 'attachment' | 'restricted' | 'operator'
+  readonly mode: 'attachment' | 'restricted' | 'operator' | 'native'
 }
 const installed = new WeakMap<HostAgent, InstalledAccess>()
 
@@ -23,12 +25,23 @@ const installed = new WeakMap<HostAgent, InstalledAccess>()
 export class HostAccess {
   private closed = false
   private readonly dispose: () => void
-  constructor(private readonly host: HostControlContext, private readonly store: Pick<BotRepository, 'pendingTasksForSession' | 'bindingForSession'>,
+  private readonly stopTracking: () => unknown
+  private readonly nativeTurns = new WeakMap<HostAgent['session'], number>()
+  constructor(private readonly host: HostControlContext, private readonly store: Pick<BotRepository, 'getTask' | 'pendingTasksForSession' | 'bindingForSession'>,
     private readonly auth: AuthorizationService) {
     if (!host.tools?.guard) throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少全局工具执行守卫，Bot 未启动。')
     this.dispose = host.tools.guard(execution => {
-      if (!execution.agent || !store.bindingForSession(execution.agent.id)) return
-      return this.denial(execution.agent, execution)
+      const agent = execution.agent
+      if (agent && (store.bindingForSession(agent.id) || this.nativeBotTurn(agent))) return this.denial(agent, execution)
+    })
+    this.stopTracking = host.on('session/event', (session, event) => {
+      const id = botRequestId(event as HostEvent)
+      const task = id && store.getTask(id)
+      if (!task || !task.session.native || task.phase === 'finished' || task.session.sessionId !== object(session).id) return
+      const agent = host.agents.get(task.session.sessionId)
+      if (!agent) return
+      const boundary = host.agents.turnBoundaryOf(agent.session)
+      if (boundary.openTurnStartSeq !== null) this.nativeTurns.set(agent.session, boundary.lastTurn)
     })
   }
 
@@ -38,7 +51,7 @@ export class HostAccess {
     if (!agent || !tools || typeof tools.restrict !== 'function' || typeof tools.guard !== 'function' || typeof tools.get !== 'function') {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少当前版本所需的工具隔离接口，已拒绝提交。')
     }
-    const mode = session.route.attachmentReading ? 'attachment' : session.route.executionMode ?? 'operator'
+    const mode = session.native ? 'native' : session.route.attachmentReading ? 'attachment' : session.route.executionMode ?? 'operator'
     const previous = installed.get(agent)
     if (previous) {
       if (previous.mode !== mode) throw new BotError('SESSION_MODE', '不能在同一 DSH 会话内混用不同的工具权限。')
@@ -49,7 +62,9 @@ export class HostAccess {
     if (mode === 'restricted') tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) })
     const binding: InstalledAccess = { owner: this, mode }
     installed.set(agent, binding)
-    tools.guard(execution => binding.owner.denial(agent, execution))
+    tools.guard(execution => {
+      if (binding.mode !== 'native' || binding.owner.nativeBotTurn(agent)) return binding.owner.denial(agent, execution)
+    })
   }
 
   isAttachmentSession(agent: HostAgent): boolean {
@@ -77,10 +92,22 @@ export class HostAccess {
     }
     const task = tasks[0]!
     const actor = this.auth.require(task.message, 'chat.submit')
+    this.auth.requireResumeAccess(task.message, task.session)
     if (task.session.route.attachmentMessageId === undefined && (task.session.route.executionMode === 'restricted') === actor.administrator) {
       throw new BotError('HOST_ACCESS_DENIED', '用户身份已变化，请使用新消息进入对应会话。')
     }
     return task
+  }
+
+  private nativeBotTurn(agent: HostAgent): boolean {
+    const boundary = this.host.agents.turnBoundaryOf(agent.session)
+    if (boundary.openTurnStartSeq === null) return false
+    if (this.nativeTurns.get(agent.session) === boundary.lastTurn) return true
+    // 插件在回合中重载时，仍以该回合的已持久化 Bot 请求为准。
+    if (this.closed || !this.store.pendingTasksForSession(agent.id)
+      .some(task => task.session.native && task.turn === boundary.lastTurn)) return false
+    this.nativeTurns.set(agent.session, boundary.lastTurn)
+    return true
   }
 
   private denial(agent: HostAgent, execution: Execution): string | undefined {
@@ -100,5 +127,5 @@ export class HostAccess {
 
   // 留下拒绝状态，防止卸载时正在运行的任务因移除限制而获得更多能力。
   // 同一 Agent 再次被本插件接管时，prepare 会更新其守卫所有者。
-  close(): void { this.closed = true; this.dispose() }
+  close(): void { this.closed = true; this.stopTracking(); this.dispose() }
 }

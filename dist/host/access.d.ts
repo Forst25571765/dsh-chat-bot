@@ -20,7 +20,9 @@ export declare class HostAccess {
     private readonly auth;
     private closed;
     private readonly dispose;
-    constructor(host: HostControlContext, store: Pick<BotRepository, 'pendingTasksForSession' | 'bindingForSession'>, auth: AuthorizationService);
+    private readonly stopTracking;
+    private readonly nativeTurns;
+    constructor(host: HostControlContext, store: Pick<BotRepository, 'getTask' | 'pendingTasksForSession' | 'bindingForSession'>, auth: AuthorizationService);
     prepare(session: BackendSession): void;
     isAttachmentSession(agent: HostAgent): boolean;
     attachment(agent: HostAgent | undefined, fileId: string): {
@@ -28,6 +30,7 @@ export declare class HostAccess {
         file: import("../core/index.js").FileDescriptor;
     };
     private currentTask;
+    private nativeBotTurn;
     private denial;
     close(): void;
 }

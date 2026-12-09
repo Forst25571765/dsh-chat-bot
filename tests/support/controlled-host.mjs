@@ -36,10 +36,17 @@ export class ControlledHost {
   hooks = new Map()
   waitCalls = 0
   claims = 0
+  eventTime = () => Date.now()
+  titles = new Map()
   tools = { guard: check => { (this.toolGuards ??= []).push(check); return () => { this.toolGuards = this.toolGuards.filter(value => value !== check) } } }
   onTurn = async () => ({ text: '完成' })
   beforeBoundary
-  workspaces = { get: id => id === 'w1' ? { sessionIds: [...this.sessions.keys()] } : undefined }
+  workspaces = {
+    get: id => this.workspaces.list().find(workspace => workspace.id === id),
+    list: () => [...new Set(['w1', ...[...this.sessions.values()].map(session => session.workspaceId)])].map(id => ({
+      id, title: id, sessionIds: [...this.sessions.values()].filter(session => session.workspaceId === id).map(session => session.id),
+    })),
+  }
   agents = {
     get: id => this.sessions.get(id)?.agent,
     turnBoundaryOf: session => {
@@ -53,8 +60,11 @@ export class ControlledHost {
     this.hooks.set(name, hooks)
     return () => { const index = hooks.indexOf(callback); if (index >= 0) hooks.splice(index, 1) }
   }
+  get(name) {
+    return name === 'sessionQuery' ? { readTitle: async id => this.titles.has(id) ? { title: this.titles.get(id) } : undefined } : undefined
+  }
   event(session, type, data) {
-    const event = { seq: session.events.length, type, data }
+    const event = { seq: session.events.length, type, time: this.eventTime(), data }
     session.events.push(event)
     if (type === 'turn/start') { session.open = event.seq; session.turn = data.turn }
     if (type === 'turn/end') session.open = null
@@ -70,7 +80,8 @@ export class ControlledHost {
     let id = request.sessionId ?? 'host-' + this.creates.length
     if (this.sessions.get(id)?.turn) id = 'host-' + this.creates.length
     if (!this.sessions.has(id)) {
-      const session = { id, turn: 0, open: null, events: [], running: false, pendingInput: [], done: Promise.resolve(), accepted: new Set() }
+      const session = { id, workspaceId: request.workspaceId ?? 'w1', turn: 0, open: null, events: [], running: false,
+        pendingInput: [], done: Promise.resolve(), accepted: new Set() }
       session.agent = {
         id, session, get status() { return session.running ? 'running' : 'idle' },
         ctx: { tools: {
@@ -88,6 +99,13 @@ export class ControlledHost {
     }
     return { sessionId: id, agentPreset: request.agentPreset ?? 'standard' }
   }
+  async list() {
+    return { items: [...this.sessions.keys()].map(sessionId => ({ sessionId })) }
+  }
+  async resolveAgent(id) {
+    const agent = this.agents.get(id)
+    return agent ? { agent } : { error: { code: 'session/not-found' } }
+  }
   async prompt(request) {
     const session = this.sessions.get(request.sessionId)
     if (session.accepted.has(request.requestId)) return { accepted: true }
@@ -97,7 +115,8 @@ export class ControlledHost {
     session.abort = new AbortController()
     const turn = session.turn + 1
     this.event(session, 'turn/start', { turn })
-    this.event(session, 'user/message', { role: 'user', source: { kind: 'user', rpcId: request.requestId }, content: request.content })
+    this.event(session, 'user/message', { role: 'user', source: { kind: 'user', rpcId: request.requestId, principal: request.principal },
+      content: request.content })
     session.done = (async () => {
       let result
       try { result = await abortWait(this.onTurn(request, session, session.abort.signal), session.abort.signal) }
@@ -160,7 +179,8 @@ export function setup(t, overrides = {}, host = new ControlledHost()) {
     store = new BotStore(path)
     controller = new AbortController()
     bridge = new HostInteractions(host, store, controller.signal, config.interactionTimeoutMs,
-      task => Boolean(bot?.options.auth.allowed(task.message, ['chat.submit']) && bot.options.auth.isAdministrator(task.message)),
+      task => Boolean(bot?.options.auth.allowed(task.message, ['chat.submit']) && bot.options.auth.isAdministrator(task.message)
+        && bot.options.auth.canContinue(task.message, task.session)),
       task => bot?.commandAllowed(task.message, 'interaction.input') === true)
     const integration = { host, interactions: bridge }
     gateway = new DshHostGateway(host, host.workspaces, store, integration)

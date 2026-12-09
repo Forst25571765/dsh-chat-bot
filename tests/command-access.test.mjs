@@ -19,7 +19,11 @@ test('命令访问配置校验角色与稳定 ID，默认仅 new 开放，停用
     assert.throws(() => readCoreBotConfig({ CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_COMMANDS: JSON.stringify({ access }) }), /access/)
   }
   const registry = createCommandRegistry()
-  for (const command of registry.list()) assert.equal(command.access, command.id === 'session.new' ? 'user' : 'admin')
+  const userEntryPoints = ['session.new', 'session.history', 'session.resume']
+  for (const command of registry.list()) assert.equal(command.access, userEntryPoints.includes(command.id) ? 'user' : 'admin')
+  const authorization = new AuthorizationService('test', policies)
+  const ordinary = message({ botId: 'qq-app', ...user() })
+  for (const id of userEntryPoints) assert.equal(authorization.commandAllowed(ordinary, registry.get(id)), id === 'session.new')
   assert.throws(() => createCommandRegistry({ access: { typo: 'user' } }), /已注册/)
   assert.throws(() => registry.register({ id: 'bad', name: 'bad', description: 'bad', access: 'public', execution: 'control', execute() {} }))
   assert.equal(createCommandRegistry({ access: { help: 'user' }, disabled: ['help'] }).get('help'), undefined)
@@ -33,7 +37,7 @@ test('公开帮助与查询使用同一策略，重命名和别名不改变权�
   assert.match(context.qq.sent.at(-1).text, /\/usage/)
   assert.match(context.qq.sent.at(-1).text, /\/new/)
   assert.match(context.qq.sent.at(-1).text, /\/state/)
-  assert.doesNotMatch(context.qq.sent.at(-1).text, /\/(stop|result|remember|memory|input)\b/)
+  assert.doesNotMatch(context.qq.sent.at(-1).text, /\/(stop|result|remember|memory|input|history|resume)\b/)
   await context.weixin.publish(user({ text: '/usage', messageId: 'wx-help' }))
   assert.match(context.weixin.sent.at(-1).text, /\/state/)
   await context.qq.publish(user({ text: '普通聊天', messageId: 'chat' }))

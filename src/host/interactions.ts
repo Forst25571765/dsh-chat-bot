@@ -4,6 +4,7 @@ import type { InteractionRepository, InputQuestion, InteractionRecord, TaskRecor
 import { inputUnavailableText } from '../core/services/interaction.js'
 import type { DshInteractionResponse } from './dsh-gateway.js'
 import { object, type HostEvent } from './dsh-host-gateway.js'
+import { botRequestId } from './session-history.js'
 import type { HostScopedTools } from './access.js'
 import type { AttachmentToolRegistry } from './read-attachment.js'
 
@@ -24,6 +25,7 @@ interface HostQuestionWaiter {
 }
 
 export interface HostControlContext {
+  get?(name: string): unknown
   readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<AttachmentToolRegistry>
   readonly agents: {
     get(id: string): HostAgent | undefined
@@ -58,13 +60,11 @@ export class HostInteractions {
     private readonly canAnswer: (task: TaskRecord) => boolean = () => false) {
     this.disposers = [
       ctx.on('session/event', (session, event) => {
-        const source = event as HostEvent
-        if (source.type !== 'user/message') return
-        const id = object(object(source.data).source).rpcId
-        if (typeof id !== 'string') return
+        const id = botRequestId(event as HostEvent)
+        if (!id) return
         const task = store.getTask(id)
         const sessionId = object(session).id
-        if (!task || task.session.sessionId !== sessionId) return
+        if (!task || task.phase === 'finished' || task.session.sessionId !== sessionId) return
         const agent = ctx.agents.get(task.session.sessionId)
         if (!agent) return
         const boundary = ctx.agents.turnBoundaryOf(agent.session)

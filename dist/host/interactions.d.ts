@@ -23,6 +23,7 @@ interface HostQuestionWaiter {
     attachWait(agent: HostAgent, callId: string, signal: AbortSignal): AsyncIterable<unknown>;
 }
 export interface HostControlContext {
+    get?(name: string): unknown;
     readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<AttachmentToolRegistry>;
     readonly agents: {
         get(id: string): HostAgent | undefined;
