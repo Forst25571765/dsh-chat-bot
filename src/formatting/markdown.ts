@@ -3,7 +3,7 @@ import { parser, Table } from '@lezer/markdown'
 
 const markdown = parser.configure(Table)
 
-function rowCells(source: string, row: SyntaxNode): string[] {
+export function rowCells(source: string, row: SyntaxNode): string[] {
   const cells: string[] = []
   let value = ''
   for (let part = row.firstChild; part; part = part.nextSibling) {
@@ -38,7 +38,7 @@ function* renderTable(source: string, table: SyntaxNode): Generator<string> {
 }
 
 // 从原文切片，代码、链接、转义符等没有显示规则的内容可以逐字复制。
-function* render(source: string, node: SyntaxNode): Generator<string> {
+export function* render(source: string, node: SyntaxNode): Generator<string> {
   if (node.name === 'Table') {
     yield* renderTable(source, node)
     return
@@ -67,11 +67,15 @@ function* render(source: string, node: SyntaxNode): Generator<string> {
   if (from < to) yield source.slice(from, to)
 }
 
-/** 按需生成标题、加粗和表格的纯文本，调用方可以在达到自己的长度限制时停止读取。 */
-export function* markdownToPlainTextChunks(source: string): Generator<string> {
+export function parseMarkdown(source: string) {
   // Lezer 按 LF 分行，并要求对齐行末尾的竖线紧挨换行。等宽调整让节点仍指向原文。
   const input = source.replace(/\r(?=\n)/g, ' ').replace(/^([\t >:|\-]*)\|([\t ]+)$/gm, '$1$2|')
-  yield* render(source, markdown.parse(input).topNode)
+  return markdown.parse(input)
+}
+
+/** 按需生成标题、加粗和表格的纯文本，调用方可以在达到自己的长度限制时停止读取。 */
+export function* markdownToPlainTextChunks(source: string): Generator<string> {
+  yield* render(source, parseMarkdown(source).topNode)
 }
 
 export function markdownToPlainText(source: string): string {

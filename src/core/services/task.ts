@@ -83,9 +83,9 @@ export class TaskService {
     const item = this.delivery.enqueue(task, snapshot as TaskOutcome)[0]!
     if (item.state === 'ready') this.options.store.setOutboxState(item.id, 'blocked')
     // 显式取回结果时用完整的宿主回答重新排版，旧回执可能已截短。
-    const body = snapshot.state === 'completed' && item.kind === 'result' ? this.delivery.formatResult(task, snapshot) : item.text
-    const text = `任务 ${taskLabel(task)}：\n${body}`
-    return item.files?.length ? { text, files: item.files } : text
+    const body = snapshot.state === 'completed' && item.kind === 'result' ? this.delivery.formatResult(task, snapshot) : { text: item.text }
+    const text = `任务 ${taskLabel(task)}：\n${body.text}`
+    return item.files?.length || body.detail ? { ...body, text, files: item.files } : text
   }
 
   async execute(message: ChatMessage, signal: AbortSignal, context?: MessageContext, inputText = message.text): Promise<string | TrackedReply | undefined> {

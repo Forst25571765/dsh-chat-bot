@@ -411,8 +411,9 @@ test('长回复按 Unicode 字符限制，完整输出留在宿主任务记录�
   const context = setup(t)
   context.host.onTurn = async () => ({ text: '🙂'.repeat(3000) })
   const replies = await deliver(context, [message()])
-  assert.ok(Array.from(replies[0].text).length < 1800)
-  assert.match(replies[0].text, /完整内容/)
+  assert.ok(Array.from(replies[0].text).length < 200)
+  assert.match(replies[0].text, /^节选\n🙂[\s\S]*DSH 原会话/)
+  assert.doesNotMatch(replies[0].text, /展开|下一页/)
   assert.equal(context.store.getTask(requestIdFor(message())).outcome.text, '🙂'.repeat(3000))
 })
 

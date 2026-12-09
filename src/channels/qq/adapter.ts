@@ -1,5 +1,5 @@
 import type { QQBotEventMap, QQBotInboundMessage } from '@tencent-connect/qqbot-nodejs'
-import type { ChannelAdapter, Delivery, ReplyAddress } from '../../core/contracts.js'
+import type { ChannelAdapter, Delivery, ReplyAddress, ReplyReceipt } from '../../core/contracts.js'
 import { BotError } from '../../core/errors.js'
 import { errorLabel, type Log } from '../../core/ports/logging.js'
 import { qqReplyPolicy } from './reply.js'
@@ -16,14 +16,22 @@ export class QqAdapter implements ChannelAdapter {
     readonly replyPolicy = qqReplyPolicy(),
   ) {}
 
-  restore(address: ReplyAddress): (text: string) => Promise<void> {
+  private async send(target: QQBotInboundMessage['replyTarget'], text: string): Promise<ReplyReceipt> {
+    const response = await this.client.sendText(target, text)
+    const referenceIds: string[] = []
+    if (response?.ext_info?.ref_idx) referenceIds.push('idx:' + response.ext_info.ref_idx)
+    if (response?.id) referenceIds.push('id:' + response.id)
+    return { referenceIds }
+  }
+
+  restore(address: ReplyAddress): Delivery['reply'] {
     if (address.platform !== 'qq' || address.botId !== this.botId || !address.chatId || !address.messageId
       || !['direct', 'group'].includes(address.chatType)) {
       throw new BotError('REPLY_MISMATCH', '回复地址不属于当前机器人。')
     }
     const target = { scope: address.chatType === 'direct' ? 'c2c' as const : 'group' as const,
       targetId: address.chatId, msgId: address.messageId }
-    return async text => { await this.client.sendText(target, text) }
+    return text => this.send(target, text)
   }
 
   async listen(receive: (delivery: Delivery) => Promise<void>, signal: AbortSignal, ready?: () => void): Promise<void> {
@@ -81,6 +89,10 @@ export class QqAdapter implements ChannelAdapter {
     // SDK 将原事件的 messageId 作为 msgId 用于被动回复，保留完整的回复地址。
     const replyTarget = { ...target, msgId: target.msgId || event.messageId }
     const timestamp = Date.parse(event.timestamp)
+    const reference = event.raw?.message_reference
+    const quotedId = reference && typeof reference === 'object' && 'message_id' in reference && typeof reference.message_id === 'string'
+      ? reference.message_id : undefined
+    const quotedReplyId = event.refMsgIdx ? 'idx:' + event.refMsgIdx : quotedId ? 'id:' + quotedId : undefined
     return {
       ...(attachments.length ? { incomingFiles: attachments } : {}),
       replyAddress: {
@@ -89,9 +101,10 @@ export class QqAdapter implements ChannelAdapter {
       },
       message: {
         platform: 'qq', botId: this.botId, chatType: direct ? 'direct' : 'group',
-        chatId: target.targetId, senderId: event.senderId, messageId: event.messageId, text
+        chatId: target.targetId, senderId: event.senderId, messageId: event.messageId, text,
+        ...(direct && quotedReplyId ? { quotedReplyId } : {}),
       },
-      reply: async answer => { await this.client.sendText(replyTarget, answer) }
+      reply: answer => this.send(replyTarget, answer)
     }
   }
 }

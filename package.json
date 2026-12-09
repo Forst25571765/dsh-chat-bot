@@ -8,7 +8,7 @@
   "exports": {
     ".": "./dist/index.js",
     "./core": "./dist/core/index.js",
-    "./formatting": "./dist/formatting/markdown.js",
+    "./formatting": "./dist/formatting/index.js",
     "./weixin": "./dist/channels/weixin/index.js",
     "./gateway": "./dist/host/dsh-gateway.js",
     "./runtime": "./dist/runtime/create-bot.js",
