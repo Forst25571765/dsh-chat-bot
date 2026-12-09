@@ -69,8 +69,12 @@ export interface ChannelIdentity {
     readonly platform: string;
     readonly accountId: string;
 }
+export interface ReplyFormatContext {
+    readonly kind: 'answer' | 'command' | 'notice';
+    readonly chatType: ChatMessage['chatType'];
+}
 export interface ReplyPolicy {
-    format(text: string, sessionId: string): string;
+    format(text: string, sessionId: string, context?: ReplyFormatContext): string;
     readonly ttlMs?: number;
 }
 export interface ChannelAccessPolicy extends ChannelIdentity {

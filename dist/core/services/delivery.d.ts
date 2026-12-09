@@ -1,4 +1,4 @@
-import type { ChatMessage, TrackedReply } from '../contracts.js';
+import type { ChatMessage, ReplyFormatContext, TrackedReply } from '../contracts.js';
 import type { TaskOutcome } from '../ports/backend.js';
 import type { OutboxRecord, TaskRecord } from '../ports/repositories.js';
 import type { ServiceDependencies } from './context.js';
@@ -11,7 +11,10 @@ export declare class DeliveryService {
     constructor(options: ServiceDependencies, files: FileService, commands: Pick<CommandRegistry, 'get'>);
     private authorizationFor;
     private filesFor;
-    format(text: string, sessionId: string, message: ChatMessage): string;
+    format(text: string, sessionId: string, message: ChatMessage, kind?: ReplyFormatContext['kind']): string;
+    formatResult(task: TaskRecord, outcome: Exclude<TaskOutcome, {
+        state: 'waiting';
+    }>): string;
     enqueue(task: TaskRecord, outcome: TaskOutcome): OutboxRecord[];
     canSend(item: OutboxRecord, recovering: boolean, signal?: AbortSignal): Promise<boolean>;
     packet(item: OutboxRecord): TrackedReply | undefined;
