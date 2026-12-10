@@ -170,7 +170,11 @@ AuthorizationService.forCommand 创建只适用于当前用户、聊天和消息
 
 ## 8. 投递、协议上下文与恢复
 
-DeliveryService 负责 outbox、当前授权、作用域、唯一发送权和状态。渠道 replyPolicy 决定呈现与本地回复预算；QQ 的 1800 字符节选规则不会用于微信。
+`DeliveryService` 管理 outbox，投递前核对授权和作用域，领取发送权并记录结果。各渠道通过 `ReplyPolicy` 决定排版、长度和被动回复的本地有效期。
+
+QQ 私聊对已完成的 DSH 回答启用 `ReplyPolicy.reader`。排版后不超过 360 字的普通回答直接发送，更长的分析先从原文抽取最多 150 字的短摘要，难以提取要点时标作「节选」。有更多要点时，用户可在原工作区引用这条消息并回复「展开」，一次收到最多 360 字的详细摘要。核心使用 QQ 发送回执的 `referenceIds` 匹配入站消息的 `quotedReplyId`，按原账号、聊天和用户取回对应任务的详细摘要。全文保存在 DSH 原会话。
+
+识别为代码、差异或用户要求逐字展示的回答，1000 个 Unicode 字符以内原样发送，超出时提供 DSH 会话 ID。工作区修改预览通过交互提示展示完整差异。QQ 群聊等走 `qqReplyPolicy.format` 的回复沿用 1800 字符上限，超过时保留前 1600 字符并提示全文位置。微信可在自己的回复策略中按需接入公共排版模块。
 
 | 状态 | 含义 |
 | --- | --- |
@@ -205,6 +209,7 @@ createBot 接收可选 fileStore，startDshBot 默认装配本地存储和 `read
 | dsh-chat-bot | DSH 插件入口。 |
 | dsh-chat-bot/core | 核心类型、服务、授权、注册表、后端和仓储接口；保留 runBot。 |
 | dsh-chat-bot/commands | 内置命令注册器。 |
+| dsh-chat-bot/formatting | `markdownToPlainText`、`markdownToPlainTextChunks` 用于整段或分块转换 Markdown，`readLongAnswer` 按渠道给定的长度提取短摘要和详细摘要。 |
 | dsh-chat-bot/runtime | createBot、startDshBot 与渠道工厂类型。 |
 | dsh-chat-bot/weixin | 原微信类型和新增适配器。 |
 | dsh-chat-bot/gateway | 后端接口及旧 DshGateway 等类型兼容导出。 |
