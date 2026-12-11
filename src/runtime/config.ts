@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import type { BotConfig, LegacyBotConfig, MemoryGrant } from '../core/config.js'
 import type { ChannelAccessPolicy } from '../core/contracts.js'
 import { readQqConfig } from '../channels/qq/config.js'
+import { WeixinLocalStore } from '../channels/weixin/store.js'
 import { BotError } from '../core/errors.js'
 
 export interface ChannelDeployment extends ChannelAccessPolicy {
@@ -29,6 +30,15 @@ function groupMode(value: string | undefined): 'shared' | 'per-user' {
   return mode
 }
 
+export function resolveDataDir(env: NodeJS.ProcessEnv): string {
+  const value = (key: string) => env[key] ?? env[key.replace(/^CHAT_BOT_/, 'DSH_BOT_')]
+  const expand = (path: string) => path === '~' ? homedir() : /^~[/\\]/.test(path) ? join(homedir(), path.slice(2)) : path
+  const dshHome = expand(env.DSH_HOME?.trim() || join(homedir(), '.dsh'))
+  const dataDir = expand(value('CHAT_BOT_DATA_DIR')?.trim() || join(dshHome, 'plugins', 'dsh-chat-bot'))
+  if (!isAbsolute(dataDir)) throw new BotError('CONFIG', '请为 CHAT_BOT_DATA_DIR 使用绝对路径。')
+  return dataDir
+}
+
 export function readCoreBotConfig(env: NodeJS.ProcessEnv): BotConfig {
   const value = (key: string) => env[key] ?? env[key.replace(/^CHAT_BOT_/, 'DSH_BOT_')]
   const workspaceId = value('CHAT_BOT_WORKSPACE_ID')?.trim()
@@ -38,10 +48,7 @@ export function readCoreBotConfig(env: NodeJS.ProcessEnv): BotConfig {
     if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) throw new BotError('CONFIG', `请将 ${key} 设置为 ${min} 到 ${max} 之间的整数。`)
     return parsed
   }
-  const expand = (path: string) => path === '~' ? homedir() : /^~[/\\]/.test(path) ? join(homedir(), path.slice(2)) : path
-  const dshHome = expand(env.DSH_HOME?.trim() || join(homedir(), '.dsh'))
-  const dataDir = expand(value('CHAT_BOT_DATA_DIR')?.trim() || join(dshHome, 'plugins', 'dsh-chat-bot'))
-  if (!isAbsolute(dataDir)) throw new BotError('CONFIG', '请为 CHAT_BOT_DATA_DIR 使用绝对路径。')
+  const dataDir = resolveDataDir(env)
   const commands = json<NonNullable<BotConfig['commands']>>(env.CHAT_BOT_COMMANDS, {})
   if (!commands || typeof commands !== 'object' || Array.isArray(commands)
     || (commands.disabled !== undefined && (!Array.isArray(commands.disabled) || commands.disabled.some(id => typeof id !== 'string')))
@@ -105,11 +112,23 @@ export function readDeployment(env: NodeJS.ProcessEnv): { config: BotConfig; cha
       ownerUserId: env.QQ_OWNER_USER_ID?.trim(),
       allowedGroupIds: ids(env.QQ_ALLOWED_GROUP_IDS), adminUserIds: ids(env.QQ_ADMIN_USER_IDS),
       groupSessionMode: groupMode(env.QQ_GROUP_SESSION_MODE), replyTtlMs: Number(env.QQ_REPLY_TTL_MS || 240_000) })
-    if (env.WEIXIN_BOT_ID?.trim()) result.push({ platform: 'weixin', accountId: env.WEIXIN_BOT_ID.trim(),
-      ownerUserId: env.WEIXIN_OWNER_USER_ID?.trim(),
-      baseURL: env.WEIXIN_BOT_BASE_URL?.trim(), tokenRef: env.WEIXIN_BOT_TOKEN_REF?.trim(),
-      allowedUserIds: ids(env.WEIXIN_ALLOWED_USER_IDS), allowedGroupIds: [], adminUserIds: ids(env.WEIXIN_ADMIN_USER_IDS),
-      replyTtlMs: env.WEIXIN_REPLY_TTL_MS ? Number(env.WEIXIN_REPLY_TTL_MS) : undefined })
+    if (env.WEIXIN_ENABLED !== '0') {
+      const explicitBotId = env.WEIXIN_BOT_ID?.trim()
+      const weixinStore = new WeixinLocalStore(join(resolveDataDir(env), 'weixin'))
+      const saved = explicitBotId ? weixinStore.loadCredentials(explicitBotId) : weixinStore.loadDefaultCredentials()
+      const botId = explicitBotId || saved?.botId
+      if (botId) result.push({
+        platform: 'weixin',
+        accountId: botId,
+        ownerUserId: env.WEIXIN_OWNER_USER_ID?.trim() || saved?.ownerUserId,
+        baseURL: env.WEIXIN_BOT_BASE_URL?.trim() || saved?.baseURL,
+        tokenRef: env.WEIXIN_BOT_TOKEN_REF?.trim() || (saved ? saved.botId : undefined),
+        allowedUserIds: ids(env.WEIXIN_ALLOWED_USER_IDS),
+        allowedGroupIds: [],
+        adminUserIds: ids(env.WEIXIN_ADMIN_USER_IDS),
+        replyTtlMs: env.WEIXIN_REPLY_TTL_MS ? Number(env.WEIXIN_REPLY_TTL_MS) : undefined,
+      })
+    }
     channels = result
   }
   if (!Array.isArray(channels)) throw new BotError('CONFIG', 'CHAT_BOT_CHANNELS 必须为渠道账号数组。')

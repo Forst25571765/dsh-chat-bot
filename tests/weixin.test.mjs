@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { WeixinAdapter, WeixinLocalStore, IlinkApi, loginWeixin, renderTerminalQr, resolveWeixinToken, defaultWeixinStoreDir,
   ClawBotWeixinClient, weixinReplyPolicy, WEIXIN_MAX_REPLY_CHARS } from 'dsh-chat-bot/weixin'
-import { createBot } from 'dsh-chat-bot/runtime'
+import { createBot, startDshBot } from 'dsh-chat-bot/runtime'
+import { readDeployment } from '../dist/runtime/config.js'
 import { BotError } from '../dist/core/errors.js'
 import { DshHostGateway } from '../dist/host/dsh-host-gateway.js'
 import { HostInteractions } from '../dist/host/interactions.js'
@@ -559,4 +560,131 @@ test('输入态心跳：快消息不触发，慢消息缓存 ticket、定时续�
     controller.abort()
     await running
   }
+})
+
+// ---- 以下为自动发现本机凭据与默认运行时装配的离线测试 ----
+
+test('readDeployment 自动加载已扫码微信凭据，支持环境变量覆盖与 WEIXIN_ENABLED=0 停用', t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'weixin-deploy-'))
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  const baseEnv = { CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_DATA_DIR: dataDir }
+  assert.equal(readDeployment(baseEnv), undefined)
+
+  const store = new WeixinLocalStore(join(dataDir, 'weixin'))
+  store.saveCredentials(credentials)
+  const auto = readDeployment(baseEnv)
+  assert.equal(auto.channels.length, 1)
+  assert.deepEqual(auto.channels[0], {
+    platform: 'weixin', accountId: 'bot@im.bot', ownerUserId: 'owner@im.wechat',
+    baseURL: 'https://ilink.example.invalid', tokenRef: 'bot@im.bot',
+    allowedUserIds: [], allowedGroupIds: [], adminUserIds: [],
+    replyTtlMs: undefined, publicChat: true,
+  })
+
+  const overridden = readDeployment({
+    ...baseEnv,
+    WEIXIN_OWNER_USER_ID: 'custom-owner',
+    WEIXIN_BOT_BASE_URL: 'https://override.example.invalid',
+    WEIXIN_ADMIN_USER_IDS: 'admin-1, admin-2',
+    WEIXIN_REPLY_TTL_MS: '180000',
+  })
+  assert.equal(overridden.channels[0].ownerUserId, 'custom-owner')
+  assert.equal(overridden.channels[0].baseURL, 'https://override.example.invalid')
+  assert.deepEqual(overridden.channels[0].adminUserIds, ['admin-1', 'admin-2'])
+  assert.equal(overridden.channels[0].replyTtlMs, 180_000)
+
+  assert.equal(readDeployment({ ...baseEnv, WEIXIN_ENABLED: '0' }), undefined)
+  assert.equal(readDeployment({ ...baseEnv, CHAT_BOT_CHANNELS: '[]' }), undefined)
+
+  const enriched = readDeployment({ ...baseEnv, WEIXIN_BOT_ID: 'bot@im.bot' })
+  assert.equal(enriched.channels[0].ownerUserId, 'owner@im.wechat')
+  assert.equal(enriched.channels[0].baseURL, 'https://ilink.example.invalid')
+  assert.throws(() => readDeployment({ ...baseEnv, WEIXIN_BOT_ID: 'unregistered-bot' }), /ownerUserId/)
+})
+
+test('startDshBot 默认装配 ClawBot 微信客户端并支持外部工厂覆盖与缺失凭据报错', async t => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'weixin-runtime-'))
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }))
+  const store = new WeixinLocalStore(join(dataDir, 'weixin'))
+  store.saveCredentials(credentials)
+
+  const deployment = readDeployment({ CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_DATA_DIR: dataDir })
+  const originalFetch = globalThis.fetch
+  t.after(() => { globalThis.fetch = originalFetch })
+
+  const sent = []
+  const queue = [
+    { message_type: 1, from_user_id: 'owner@im.wechat', message_id: 1, context_token: 'ctx-1', create_time_ms: Date.now(),
+      item_list: [{ type: 1, text_item: { text: '你好 DSH' } }] },
+    { message_type: 1, from_user_id: 'owner@im.wechat', message_id: 2, context_token: 'ctx-2', create_time_ms: Date.now(),
+      item_list: [{ type: 1, text_item: { text: '/help' } }] },
+  ]
+  let wake = deferred()
+  globalThis.fetch = async (url, init) => {
+    const endpoint = new URL(String(url)).pathname
+    if (endpoint === '/ilink/bot/getupdates') {
+      while (!queue.length) {
+        if (init.signal.aborted) throw init.signal.reason
+        await Promise.race([wake.promise, new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))])
+      }
+      return json({ ret: 0, get_updates_buf: 'cursor-1', msgs: queue.splice(0) })
+    }
+    if (endpoint === '/ilink/bot/sendmessage') {
+      sent.push({ headers: init.headers, body: JSON.parse(init.body) })
+      return json({ ret: 0 })
+    }
+    if (endpoint === '/ilink/bot/getconfig' || endpoint === '/ilink/bot/sendtyping') return json({ ret: 0 })
+    throw new Error('unexpected fetch: ' + endpoint)
+  }
+
+  const host = new ControlledHost()
+  host.onTurn = async () => ({ text: '来自 **DSH** 的回答' })
+  const hostContext = {
+    sessionController: host, workspaceRegistry: host.workspaces,
+    agents: host.agents, tools: host.tools, on: host.on.bind(host),
+  }
+  const controller = new AbortController()
+  const running = startDshBot(deployment.config, deployment.channels, hostContext, controller.signal,
+    { info() {}, warn() {}, error() {} }, { env: {} })
+  try {
+    await until(() => sent.length === 2)
+    const answerReply = sent.find(item => item.body.msg.context_token === 'ctx-1')
+    const helpReply = sent.find(item => item.body.msg.context_token === 'ctx-2')
+    assert.ok(answerReply && helpReply)
+    assert.equal(answerReply.headers.Authorization, 'Bearer secret-bot-token')
+    assert.equal(answerReply.body.msg.item_list[0].text_item.text, '来自 DSH 的回答')
+    assert.match(helpReply.body.msg.item_list[0].text_item.text, /\/new/)
+  } finally {
+    controller.abort()
+    await running
+  }
+
+  // 外部注入 weixinClientFactory 仍优先于默认 ClawBot 客户端
+  const overrideController = new AbortController()
+  let overrideCalled = false
+  const overrideRunning = startDshBot(deployment.config, deployment.channels, hostContext, overrideController.signal,
+    { info() {}, warn() {}, error() {} }, {
+      env: {},
+      weixinClientFactory: () => {
+        overrideCalled = true
+        return {
+          async listen(_receive, signal, ready) {
+            ready?.()
+            await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+          },
+          async sendText() {},
+        }
+      },
+    })
+  await until(() => overrideCalled)
+  overrideController.abort()
+  await overrideRunning
+
+  // 未扫码且无环境变量令牌时，拒绝启动并提示 WEIXIN_TOKEN
+  const emptyDir = mkdtempSync(join(tmpdir(), 'weixin-missing-'))
+  t.after(() => rmSync(emptyDir, { recursive: true, force: true }))
+  const missing = readDeployment({ CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_DATA_DIR: emptyDir,
+    WEIXIN_BOT_ID: 'missing@im.bot', WEIXIN_OWNER_USER_ID: 'owner@im.wechat' })
+  await assert.rejects(startDshBot(missing.config, missing.channels, hostContext, new AbortController().signal,
+    { info() {}, warn() {}, error() {} }, { env: {} }), { code: 'WEIXIN_TOKEN' })
 })
