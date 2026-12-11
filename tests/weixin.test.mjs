@@ -424,7 +424,10 @@ test('ClawBot 客户端加载游标、不阻塞长任务并发控制消息、异
 
 test('长任务原 contextToken 过期后可借用同用户新鲜 token 送达，全过期则标为 expired 并支持 /result 取回', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'weixin-fallback-'))
-  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  let store
+  let bridge
+  let access
+  t.after(() => { access?.close(); bridge?.close(); store?.close(); rmSync(directory, { recursive: true, force: true }) })
   let now = 1_000_000
   const sent = []
   const queue = []
@@ -443,14 +446,13 @@ test('长任务原 contextToken 过期后可借用同用户新鲜 token 送达�
     async sendTyping() {},
   }
   const client = new ClawBotWeixinClient({ botId: 'wx-app', api, contextTtlMs: 150_000, now: () => now, sleep: async () => {}, readyDelayMs: 5 })
-  const store = new BotStore(join(directory, 'state.sqlite'))
-  t.after(() => store.close())
+  store = new BotStore(join(directory, 'state.sqlite'))
   const controller = new AbortController()
   const host = new ControlledHost()
   let turn1 = deferred()
   host.onTurn = () => turn1.promise
   let bot
-  const bridge = new HostInteractions(host, store, controller.signal, 10_000,
+  bridge = new HostInteractions(host, store, controller.signal, 10_000,
     task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)
       && bot.auth.canContinue(task.message, task.session)),
     task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
@@ -464,8 +466,7 @@ test('长任务原 contextToken 过期后可借用同用户新鲜 token 送达�
       platform: 'weixin', accountId: 'wx-app', ownerUserId: 'alice', allowedUserIds: ['alice'], allowedGroupIds: [], publicChat: false,
     } }],
   })
-  const access = integration.access = new HostAccess(host, store, bot.auth)
-  t.after(() => { access.close(); bridge.close() })
+  access = integration.access = new HostAccess(host, store, bot.auth)
   const running = bot.run(controller.signal)
   try {
     // 场景 A：M1 在 t=0 带 ctx-1 发起；t=100s 用户发 /status 带 ctx-2；t=180s M1 完成（ctx-1 已过 150s），自动借用 ctx-2 送达。
@@ -779,7 +780,10 @@ test('parseAesKey 兼容三种密钥格式，downloadWeixinMedia 支持加密下
 
 test('微信加密图片、文档与引用文件在鉴权后才下载解密并进入 DSH 任务，调试日志不泄露密钥与地址', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'weixin-media-e2e-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let store
+  let bridge
+  let access
+  t.after(() => { access?.close(); bridge?.close(); store?.close(); rmSync(dir, { recursive: true, force: true }) })
   const key = Buffer.from('0123456789abcdef0123456789abcdef', 'hex')
   const png = readFileSync(join('tests', 'fixtures', 'qq-vision.png'))
   const docText = Buffer.from('微信文档正文：项目截止周五。', 'utf8')
@@ -835,12 +839,12 @@ test('微信加密图片、文档与引用文件在鉴权后才下载解密并�
   }
   const api = new IlinkApi({ token: 'tok', fetch: apiFetch, debugProtocol: true, log: { info: v => logs.push(v), warn() {} } })
   const client = new ClawBotWeixinClient({ botId: 'wx-app', api, mediaFetch, readyDelayMs: 5 })
-  const store = new BotStore(join(dir, 'state.sqlite'))
+  store = new BotStore(join(dir, 'state.sqlite'))
   const fileStore = new LocalFileStore(join(dir, 'files'), store)
   const controller = new AbortController()
   const host = new ControlledHost()
   host.onTurn = async request => ({ text: '已处理：' + request.content.at(-1).text })
-  const bridge = new HostInteractions(host, store, controller.signal, 10_000, () => true, () => false)
+  bridge = new HostInteractions(host, store, controller.signal, 10_000, () => true, () => false)
   const integration = { host, interactions: bridge }
   const gateway = new DshHostGateway(host, host.workspaces, store, integration, {
     readOnDemand: true,
@@ -862,8 +866,7 @@ test('微信加密图片、文档与引用文件在鉴权后才下载解密并�
       platform: 'weixin', accountId: 'wx-app', ownerUserId: 'alice', allowedUserIds: ['alice'], allowedGroupIds: [], publicChat: false,
     } }],
   })
-  const access = integration.access = new HostAccess(host, store, bot.auth)
-  t.after(() => { access.close(); bridge.close(); store.close() })
+  access = integration.access = new HostAccess(host, store, bot.auth)
   const running = bot.run(controller.signal)
   try {
     await until(() => sent.length === 4)
@@ -886,9 +889,9 @@ test('微信加密图片、文档与引用文件在鉴权后才下载解密并�
 
 test('canReply 取消时不标 expired，REPLY_MISMATCH 标 blocked', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'weixin-canreply-abort-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const store = new BotStore(join(dir, 'state.sqlite'))
-  t.after(() => store.close())
+  let store
+  t.after(() => { store?.close(); rmSync(dir, { recursive: true, force: true }) })
+  store = new BotStore(join(dir, 'state.sqlite'))
   const client = new ClawBotWeixinClient({
     botId: 'wx-app',
     api: { async getUpdates() { return { messages: [], nextCursor: '' } }, async sendMessage() {}, async getConfig() { return {} }, async sendTyping() {} },
@@ -963,7 +966,10 @@ test('listen 在批次中途取消时不推进游标', async t => {
 
 test('引用消息在核心按自定义命令前缀正确分发，普通文本才注入 [引用消息] 到模型输入', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'weixin-quote-core-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  let store
+  let bridge
+  let access
+  t.after(() => { access?.close(); bridge?.close(); store?.close(); rmSync(dir, { recursive: true, force: true }) })
   const sent = []
   const queue = [
     { message_type: 1, from_user_id: 'alice', message_id: 'q-cmd', context_token: 'c1', create_time_ms: Date.now(),
@@ -985,11 +991,11 @@ test('引用消息在核心按自定义命令前缀正确分发，普通文本�
     return json({ ret: 0 })
   } })
   const client = new ClawBotWeixinClient({ botId: 'wx-app', api, readyDelayMs: 5 })
-  const store = new BotStore(join(dir, 'state.sqlite'))
+  store = new BotStore(join(dir, 'state.sqlite'))
   const controller = new AbortController()
   const host = new ControlledHost()
   host.onTurn = async () => ({ text: '已解释' })
-  const bridge = new HostInteractions(host, store, controller.signal, 10_000, () => true, () => false)
+  bridge = new HostInteractions(host, store, controller.signal, 10_000, () => true, () => false)
   const integration = { host, interactions: bridge }
   const gateway = new DshHostGateway(host, host.workspaces, store, integration)
   const adapter = new WeixinAdapter({ botId: 'wx-app', baseURL: 'https://ilink.example.invalid', tokenRef: 'wx-app' }, client, { contexts: store })
@@ -1000,8 +1006,7 @@ test('引用消息在核心按自定义命令前缀正确分发，普通文本�
       platform: 'weixin', accountId: 'wx-app', ownerUserId: 'alice', allowedUserIds: ['alice'], allowedGroupIds: [], publicChat: false,
     } }],
   })
-  const access = integration.access = new HostAccess(host, store, bot.auth)
-  t.after(() => { access.close(); bridge.close(); store.close() })
+  access = integration.access = new HostAccess(host, store, bot.auth)
   const running = bot.run(controller.signal)
   try {
     await until(() => sent.length === 2)
