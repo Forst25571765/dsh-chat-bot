@@ -1,12 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createCipheriv, createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { WeixinAdapter, WeixinLocalStore, IlinkApi, loginWeixin, renderTerminalQr, resolveWeixinToken, defaultWeixinStoreDir,
-  ClawBotWeixinClient, weixinReplyPolicy, WEIXIN_MAX_REPLY_CHARS } from 'dsh-chat-bot/weixin'
+  ClawBotWeixinClient, weixinReplyPolicy, WEIXIN_MAX_REPLY_CHARS,
+  extractInboundMessage, parseAesKey, downloadWeixinMedia } from 'dsh-chat-bot/weixin'
 import { createBot, startDshBot } from 'dsh-chat-bot/runtime'
+import { LocalFileStore } from '../dist/storage/file-store.js'
 import { readDeployment } from '../dist/runtime/config.js'
 import { BotError } from '../dist/core/errors.js'
 import { DshHostGateway } from '../dist/host/dsh-host-gateway.js'
@@ -687,4 +689,198 @@ test('startDshBot 默认装配 ClawBot 微信客户端并支持外部工厂覆�
     WEIXIN_BOT_ID: 'missing@im.bot', WEIXIN_OWNER_USER_ID: 'owner@im.wechat' })
   await assert.rejects(startDshBot(missing.config, missing.channels, hostContext, new AbortController().signal,
     { info() {}, warn() {}, error() {} }, { env: {} }), { code: 'WEIXIN_TOKEN' })
+})
+
+// ---- 以下为 V2 语音转文字、引用消息上下文与 CDN AES-128-ECB 加密附件的离线测试 ----
+
+function encryptAes128Ecb(plain, key) {
+  const cipher = createCipheriv('aes-128-ecb', key, null)
+  return Buffer.concat([cipher.update(plain), cipher.final()])
+}
+
+test('extractInboundMessage 支持语音转写与引用消息，但不改写斜杠命令与确认口令', () => {
+  const voice = extractInboundMessage({
+    message_type: 1, from_user_id: 'alice', message_id: 101, context_token: 'ctx-v',
+    item_list: [{ type: 3, voice_item: { text: '帮我看看这个报错' } }],
+  })
+  assert.equal(voice.text, '帮我看看这个报错')
+
+  const quotedText = extractInboundMessage({
+    message_type: 1, from_user_id: 'alice', message_id: 102, context_token: 'ctx-q1',
+    item_list: [{
+      type: 1, text_item: { text: '这是什么原因？' },
+      ref_msg: { message_item: { type: 1, text_item: { text: 'TypeError: x is undefined' } } },
+    }],
+  })
+  assert.equal(quotedText.text, '[引用消息]\nTypeError: x is undefined\n\n这是什么原因？')
+
+  const quotedVoiceAndTitle = extractInboundMessage({
+    message_type: 1, from_user_id: 'alice', message_id: 103, context_token: 'ctx-q2',
+    item_list: [{
+      type: 1, text_item: { text: '总结一下' },
+      ref_msg: { message_item: { type: 3, voice_item: { text: '周四下午提交报告' } } },
+    }],
+  })
+  assert.equal(quotedVoiceAndTitle.text, '[引用消息]\n周四下午提交报告\n\n总结一下')
+
+  const quotedTitleOnly = extractInboundMessage({
+    message_type: 1, from_user_id: 'alice', message_id: 104, context_token: 'ctx-q3',
+    item_list: [{ type: 1, text_item: { text: '补充说明' }, ref_msg: { title: '历史摘要标题' } }],
+  })
+  assert.equal(quotedTitleOnly.text, '[引用消息]\n历史摘要标题\n\n补充说明')
+
+  for (const cmd of ['/status', '\\new', '确认', '取消']) {
+    const parsed = extractInboundMessage({
+      message_type: 1, from_user_id: 'alice', message_id: 'cmd-' + cmd, context_token: 'ctx-c',
+      item_list: [{ type: 1, text_item: { text: cmd }, ref_msg: { title: '旧消息' } }],
+    })
+    assert.equal(parsed.text, cmd)
+  }
+})
+
+test('parseAesKey 兼容三种密钥格式，downloadWeixinMedia 支持加密下载、明文兜底与域名校验', async () => {
+  const key = Buffer.from('00112233445566778899aabbccddeeff', 'hex')
+  assert.deepEqual(parseAesKey('00112233445566778899aabbccddeeff'), key)
+  assert.deepEqual(parseAesKey(key.toString('base64')), key)
+  assert.deepEqual(parseAesKey(Buffer.from('00112233445566778899aabbccddeeff', 'ascii').toString('base64')), key)
+  assert.throws(() => parseAesKey('bad-key'), { code: 'WEIXIN_MEDIA_KEY' })
+
+  const png = readFileSync(join('tests', 'fixtures', 'qq-vision.png'))
+  const encrypted = encryptAes128Ecb(png, key)
+  const calls = []
+  const mediaFetch = async (url, init) => {
+    calls.push({ url: String(url), credentials: init.credentials })
+    if (calls.length === 1) return new Response(encrypted, { status: 200 })
+    if (calls.length === 2) return new Response(Buffer.from('plain-hello'), { status: 200 })
+    return new Response(null, { status: 302, headers: { location: 'https://evil.example.invalid/steal' } })
+  }
+  const collect = async iter => {
+    const chunks = []
+    for await (const chunk of iter) chunks.push(Buffer.from(chunk))
+    return Buffer.concat(chunks)
+  }
+  const decrypted = await collect(downloadWeixinMedia(
+    { encryptQueryParam: 'enc/param+1', aesKey: Buffer.from('00112233445566778899aabbccddeeff', 'ascii').toString('base64') },
+    { fetch: mediaFetch, signal: signal() },
+  ))
+  assert.deepEqual(decrypted, png)
+  assert.equal(calls[0].url, 'https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=enc%2Fparam%2B1')
+  assert.equal(calls[0].credentials, 'omit')
+
+  const plain = await collect(downloadWeixinMedia(
+    { fullUrl: 'https://novac2c.cdn.weixin.qq.com/c2c/raw?id=1' },
+    { fetch: mediaFetch, signal: signal() },
+  ))
+  assert.equal(plain.toString('utf8'), 'plain-hello')
+  assert.equal(calls[1].url, 'https://novac2c.cdn.weixin.qq.com/c2c/raw?id=1')
+
+  await assert.rejects(collect(downloadWeixinMedia({ fullUrl: 'https://evil.example.invalid/x' }, { fetch: mediaFetch, signal: signal() })),
+    { code: 'WEIXIN_MEDIA_URL' })
+  await assert.rejects(collect(downloadWeixinMedia({ encryptQueryParam: 'redir' }, { fetch: mediaFetch, signal: signal() })),
+    { code: 'WEIXIN_MEDIA_URL' })
+})
+
+test('微信加密图片、文档与引用文件在鉴权后才下载解密并进入 DSH 任务，调试日志不泄露密钥与地址', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'weixin-media-e2e-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const key = Buffer.from('0123456789abcdef0123456789abcdef', 'hex')
+  const png = readFileSync(join('tests', 'fixtures', 'qq-vision.png'))
+  const docText = Buffer.from('微信文档正文：项目截止周五。', 'utf8')
+  const quotedText = Buffer.from('引用文件正文：预算 500 元。', 'utf8')
+  const payloads = new Map([
+    ['img-param', encryptAes128Ecb(png, key)],
+    ['doc-param', encryptAes128Ecb(docText, key)],
+    ['quote-param', encryptAes128Ecb(quotedText, key)],
+  ])
+  const cdnCalls = []
+  const mediaFetch = async url => {
+    const param = new URL(String(url)).searchParams.get('encrypted_query_param')
+    cdnCalls.push(param)
+    return new Response(payloads.get(param), { status: 200 })
+  }
+
+  const queue = [
+    // 未授权用户发加密图片，核心鉴权失败后不得触发 CDN 下载
+    { message_type: 1, from_user_id: 'bob', message_id: 'unauth-img', context_token: 'ctx-b', create_time_ms: Date.now(),
+      item_list: [{ type: 2, image_item: { media: { encrypt_query_param: 'img-param', aes_key: key.toString('base64') } } }] },
+    // 授权用户单独发加密图片
+    { message_type: 1, from_user_id: 'alice', message_id: 'auth-img', context_token: 'ctx-a1', create_time_ms: Date.now(),
+      item_list: [{ type: 2, image_item: { aeskey: '0123456789abcdef0123456789abcdef', media: { encrypt_query_param: 'img-param' } } }] },
+    // 授权用户发加密文档
+    { message_type: 1, from_user_id: 'alice', message_id: 'auth-doc', context_token: 'ctx-a2', create_time_ms: Date.now(),
+      item_list: [
+        { type: 1, text_item: { text: '读一下这个文件' } },
+        { type: 4, file_item: { file_name: 'notes.txt', media: { encrypt_query_param: 'doc-param',
+          aes_key: Buffer.from('0123456789abcdef0123456789abcdef', 'ascii').toString('base64') } } },
+      ] },
+    // 授权用户引用历史加密文件提问
+    { message_type: 1, from_user_id: 'alice', message_id: 'auth-quote-doc', context_token: 'ctx-a3', create_time_ms: Date.now(),
+      item_list: [{
+        type: 1, text_item: { text: '里面的预算是多少？' },
+        ref_msg: { message_item: { type: 4, file_item: { file_name: 'budget.txt',
+          media: { encrypt_query_param: 'quote-param', aes_key: key.toString('base64') } } } },
+      }] },
+  ]
+  const logs = []
+  const sent = []
+  let wake = deferred()
+  const apiFetch = async (url, init) => {
+    const endpoint = new URL(String(url)).pathname
+    if (endpoint === '/ilink/bot/getupdates') {
+      while (!queue.length) {
+        if (init.signal.aborted) throw init.signal.reason
+        await Promise.race([wake.promise, new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))])
+      }
+      return json({ ret: 0, get_updates_buf: 'c1', msgs: queue.splice(0) })
+    }
+    if (endpoint === '/ilink/bot/sendmessage') { sent.push(JSON.parse(init.body)); return json({ ret: 0 }) }
+    return json({ ret: 0 })
+  }
+  const api = new IlinkApi({ token: 'tok', fetch: apiFetch, debugProtocol: true, log: { info: v => logs.push(v), warn() {} } })
+  const client = new ClawBotWeixinClient({ botId: 'wx-app', api, mediaFetch, readyDelayMs: 5 })
+  const store = new BotStore(join(dir, 'state.sqlite'))
+  const fileStore = new LocalFileStore(join(dir, 'files'), store)
+  const controller = new AbortController()
+  const host = new ControlledHost()
+  host.onTurn = async request => ({ text: '已处理：' + request.content.at(-1).text })
+  const bridge = new HostInteractions(host, store, controller.signal, 10_000, () => true, () => false)
+  const integration = { host, interactions: bridge }
+  const gateway = new DshHostGateway(host, host.workspaces, store, integration, {
+    readOnDemand: true,
+    async prepareInputs({ files }) {
+      const read = []
+      for (const f of files) {
+        const chunks = []
+        for await (const c of await fileStore.open(f.id, controller.signal)) chunks.push(Buffer.from(c))
+        read.push({ name: f.name, bytes: Buffer.concat(chunks) })
+      }
+      return [{ type: 'text', text: JSON.stringify(read.map(r => [r.name, r.bytes.byteLength])) }]
+    },
+  })
+  const adapter = new WeixinAdapter({ botId: 'wx-app', baseURL: 'https://ilink.example.invalid', tokenRef: 'wx-app' }, client, { contexts: store })
+  const bot = createBot({
+    config: { workspaceId: 'w1', groupSessionMode: 'shared', timeoutMs: 10_000, recoveryIntervalMs: 5_000 },
+    store, gateway, fileStore, log: { info() {}, warn() {}, error() {} },
+    channels: [{ platform: 'weixin', accountId: 'wx-app', adapter, authorization: {
+      platform: 'weixin', accountId: 'wx-app', ownerUserId: 'alice', allowedUserIds: ['alice'], allowedGroupIds: [], publicChat: false,
+    } }],
+  })
+  const access = integration.access = new HostAccess(host, store, bot.auth)
+  t.after(() => { access.close(); bridge.close(); store.close() })
+  const running = bot.run(controller.signal)
+  try {
+    await until(() => sent.length === 4)
+    assert.deepEqual(cdnCalls, ['img-param', 'doc-param', 'quote-param'])
+    assert.equal(host.prompts.length, 3)
+    // 单独发图片自动生成看图提示词
+    assert.match(host.prompts[0].content.at(-1).text, /图片/)
+    assert.match(JSON.stringify(host.prompts[0].content), new RegExp(String(png.byteLength)))
+    assert.match(JSON.stringify(host.prompts[1].content), new RegExp(String(docText.byteLength)))
+    assert.match(JSON.stringify(host.prompts[2].content), new RegExp(String(quotedText.byteLength)))
+    // 协议调试日志不泄露密钥或下载参数
+    assert.doesNotMatch(logs.join('\n'), /img-param|doc-param|quote-param|0123456789abcdef/)
+  } finally {
+    controller.abort()
+    await running
+  }
 })

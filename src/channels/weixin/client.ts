@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { BotError } from '../../core/errors.js'
 import { errorLabel, type Log } from '../../core/ports/logging.js'
 import { IlinkApi } from './ilink.js'
+import { toIncomingAttachments } from './media.js'
 import { defaultWeixinStoreDir, resolveWeixinToken, WeixinLocalStore } from './store.js'
 import type { WeixinClient, WeixinConfig, WeixinReplyTarget, WeixinTextMessage } from './types.js'
 
@@ -11,6 +12,8 @@ export interface ClawBotWeixinClientOptions {
   readonly botId: string
   readonly api: Pick<IlinkApi, 'getUpdates' | 'sendMessage' | 'getConfig' | 'sendTyping'>
   readonly store?: Pick<WeixinLocalStore, 'loadCursor' | 'saveCursor'>
+  readonly cdnBaseURL?: string
+  readonly mediaFetch?: typeof fetch
   readonly contextTtlMs?: number
   readonly log?: Log
   readonly now?: () => number
@@ -28,6 +31,8 @@ export interface CreateClawBotWeixinClientOptions {
   readonly storeDir?: string
   readonly env?: NodeJS.ProcessEnv
   readonly fetch?: typeof fetch
+  readonly cdnBaseURL?: string
+  readonly mediaFetch?: typeof fetch
   readonly log?: Log
   readonly debugProtocol?: boolean
   readonly contextTtlMs?: number
@@ -41,6 +46,8 @@ export class ClawBotWeixinClient implements WeixinClient {
   private readonly botId: string
   private readonly api: ClawBotWeixinClientOptions['api']
   private readonly store?: ClawBotWeixinClientOptions['store']
+  private readonly cdnBaseURL?: string
+  private readonly mediaFetch?: typeof fetch
   private readonly contextTtlMs: number
   private readonly log?: Log
   private readonly now: () => number
@@ -64,6 +71,8 @@ export class ClawBotWeixinClient implements WeixinClient {
     this.botId = options.botId
     this.api = options.api
     this.store = options.store
+    this.cdnBaseURL = options.cdnBaseURL
+    this.mediaFetch = options.mediaFetch
     this.contextTtlMs = contextTtlMs
     this.log = options.log
     this.now = options.now ?? Date.now
@@ -128,8 +137,15 @@ export class ClawBotWeixinClient implements WeixinClient {
             if (signal.aborted) break
             const receivedAt = Math.min(message.receivedAt, this.now())
             this.rememberContext(message.senderId, message.contextToken, receivedAt)
+            const incomingFiles = message.attachments?.length
+              ? toIncomingAttachments(message.attachments, { cdnBaseURL: this.cdnBaseURL, fetch: this.mediaFetch })
+              : undefined
+            const incomingFilesFromQuote = message.attachments?.length && message.attachments.every(file => file.fromQuote)
+              ? true as const : undefined
             const event: WeixinTextMessage = {
               senderId: message.senderId, messageId: message.messageId, text: message.text, receivedAt,
+              ...(incomingFiles ? { incomingFiles } : {}),
+              ...(incomingFilesFromQuote ? { incomingFilesFromQuote } : {}),
               replyTarget: { userId: message.senderId, contextToken: message.contextToken, receivedAt },
             }
             const operation = Promise.resolve().then(() => receive(event))
@@ -244,7 +260,10 @@ export function createClawBotWeixinClient(config: WeixinConfig, options: CreateC
     baseURL: config.baseURL, token, fetch: options.fetch, debugProtocol: options.debugProtocol, log: options.log,
   })
   return new ClawBotWeixinClient({
-    botId: config.botId, api, store, contextTtlMs: options.contextTtlMs, log: options.log,
+    botId: config.botId, api, store,
+    cdnBaseURL: options.cdnBaseURL ?? options.env?.WEIXIN_CDN_BASE_URL,
+    mediaFetch: options.mediaFetch ?? options.fetch,
+    contextTtlMs: options.contextTtlMs, log: options.log,
     now: options.now, sleep: options.sleep, readyDelayMs: options.readyDelayMs,
   })
 }

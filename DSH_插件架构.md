@@ -9,7 +9,7 @@
 | 能力 | 当前实现 |
 | --- | --- |
 | QQ | 官方 SDK、私聊与群 @、文字收发、被动回复和恢复地址、渠道专属显示与时效策略。 |
-| 微信 | 内置 ClawBot（iLink）私聊文字客户端、扫码登录、独立 echo、私有存储、就绪/重连、输入态提示、Markdown 纯文本排版、新鲜 `contextToken` 兜底及动态回复恢复；保留外部客户端注入。 |
+| 微信 | 内置 ClawBot（iLink）私聊客户端（文字、语音转写、CDN AES-128-ECB 图片/文档入站、引用消息上下文）、扫码登录、独立 echo、私有存储、就绪/重连、输入态提示、Markdown 纯文本排版、新鲜 `contextToken` 兜底及动态回复恢复；保留外部客户端注入。 |
 | 核心业务 | 分渠道授权、统一队列与去重、注册命令、共享/按成员会话、任务控制、管理员自动审批与补充输入。 |
 | 长期记忆 | 显式保存、列表、删除、按受众范围检索，并将选中资料交给目标 DSH 回合。 |
 | 文件扩展 | Bot 私有存储及过期清理、DSH 原生图片与通用附件、附件只读讨论和 PDF 按页提取。渠道适配器接入文件收发及原附件消息引用，可注入文件桥登记产物并恢复投递。 |
@@ -65,7 +65,7 @@ flowchart LR
 | [core/ports/](./src/core/ports/) | 渠道、后端、日志及分职责仓储接口。 |
 | [commands/](./src/commands/) | 内置命令注册模块。 |
 | [channels/qq/](./src/channels/qq/) | index 统一入口；types 定义契约，client 创建 SDK 客户端，adapter 转换消息，config/reply 维护配置与回复策略。 |
-| [channels/weixin/](./src/channels/weixin/) | index 统一入口、types 契约、store 私有凭据与游标、ilink 协议层、client ClawBot 长轮询与上下文兜底、reply 私聊排版、login 扫码登录、adapter 消息适配与恢复。 |
+| [channels/weixin/](./src/channels/weixin/) | index 统一入口、types 契约、store 私有凭据与游标、ilink 协议层、media CDN 媒体解密下载、client ClawBot 长轮询与上下文兜底、reply 私聊排版、login 扫码登录、adapter 消息适配与恢复。 |
 | [host/](./src/host/) | DSH 协议实现和原入口兼容门面。 |
 | [storage/](./src/storage/) | BotStore 与逻辑 Bot 的数据文件定位。 |
 | [runtime/](./src/runtime/) | createBot、startDshBot 和环境配置读取。 |

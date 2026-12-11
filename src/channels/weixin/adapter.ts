@@ -111,7 +111,7 @@ export class WeixinAdapter implements ChannelAdapter {
 
   private delivery(event: WeixinTextMessage, signal: AbortSignal): { readonly delivery: Delivery; readonly target: WeixinReplyTarget } | undefined {
     const text = event.text?.trim()
-    if ((!text && !event.attachments?.length) || !event.messageId || !event.senderId || event.senderId !== event.replyTarget?.userId || !event.replyTarget.contextToken) return
+    if ((!text && !event.attachments?.length && !event.incomingFiles?.length) || !event.messageId || !event.senderId || event.senderId !== event.replyTarget?.userId || !event.replyTarget.contextToken) return
     if (event.receivedAt !== undefined && (!Number.isFinite(event.receivedAt) || event.receivedAt < 0)) return
     const receivedAt = Math.min(event.receivedAt ?? Date.now(), Date.now())
     const localDeadline = this.client.canReply || this.options.recoveryTtlMs === undefined ? undefined : receivedAt + this.options.recoveryTtlMs
@@ -126,6 +126,8 @@ export class WeixinAdapter implements ChannelAdapter {
     return {
       target,
       delivery: {
+        ...(event.incomingFiles?.length ? { incomingFiles: event.incomingFiles } : {}),
+        ...(event.incomingFilesFromQuote ? { incomingFilesFromQuote: true } : {}),
         message: { platform: 'weixin', botId: this.config.botId, chatType: 'direct', chatId: target.userId,
           senderId: event.senderId, messageId: event.messageId, text: text ?? '', ...(event.attachments?.length ? { attachments: event.attachments.map(file => ({ id: file.id })) } : {}) },
         replyAddress,

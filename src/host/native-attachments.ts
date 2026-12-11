@@ -42,7 +42,6 @@ function nativeId(id: string): string { return 'sha256:' + createHash('sha256').
 function expired(): BotError { return new BotError('FILE_EXPIRED', '附件已失效，请重新上传。') }
 
 function imageMediaType(path: string, declared: string): string | undefined {
-  if (declared.startsWith('image/')) return declared
   const fd = openSync(path, 'r')
   try {
     const header = Buffer.alloc(12)
@@ -52,6 +51,7 @@ function imageMediaType(path: string, declared: string): string | undefined {
     if (header.toString('ascii', 0, 6) === 'GIF87a' || header.toString('ascii', 0, 6) === 'GIF89a') return 'image/gif'
     if (header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8) === 'WEBP') return 'image/webp'
   } finally { closeSync(fd) }
+  if (declared.startsWith('image/')) return declared
 }
 
 const uploadScope = new AsyncLocalStorage<{ bridge: ManagedDshFiles; location: Location }>()

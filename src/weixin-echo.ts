@@ -41,7 +41,7 @@ try {
   const echoDelayMs = parseNonNegativeInt(process.env.WEIXIN_ECHO_DELAY_MS, 0, 'WEIXIN_ECHO_DELAY_MS')
   const client = createClawBotWeixinClient(
     { botId, baseURL, tokenRef },
-    { store, contextTtlMs, debugProtocol: process.env.WEIXIN_DEBUG_PROTOCOL === '1', log: console },
+    { store, cdnBaseURL: process.env.WEIXIN_CDN_BASE_URL, contextTtlMs, debugProtocol: process.env.WEIXIN_DEBUG_PROTOCOL === '1', log: console },
   )
   const adapter = createWeixinAdapter({ botId, baseURL, tokenRef }, client, { log: console })
   await runBot(

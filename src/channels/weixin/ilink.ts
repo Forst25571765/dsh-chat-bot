@@ -25,12 +25,24 @@ export interface IlinkQrStatus {
   readonly userId?: string
 }
 
+export interface IlinkInboundAttachment {
+  readonly kind: 'image' | 'file'
+  readonly sourceId: string
+  readonly fileName?: string
+  readonly encryptQueryParam?: string
+  readonly fullUrl?: string
+  readonly aesKey?: string
+  readonly fromQuote?: true
+}
+
 export interface IlinkInboundMessage {
   readonly senderId: string
   readonly contextToken: string
   readonly messageId: string
   readonly text: string
   readonly receivedAt: number
+  readonly quotedText?: string
+  readonly attachments?: readonly IlinkInboundAttachment[]
 }
 
 export interface IlinkUpdatesResult {
@@ -102,7 +114,50 @@ export function checkIlinkResponse(endpoint: string, status: number, body: unkno
   return object
 }
 
-/** 把原始 iLink 消息收敛为私聊文字；非用户消息、缺字段或无文字的消息返回 undefined。 */
+function extractMediaAttachment(item: Record<string, unknown>, sourceId: string, fromQuote?: true): IlinkInboundAttachment | undefined {
+  if (item.type === 2) {
+    const img = record(item.image_item)
+    const media = record(img?.media)
+    const encryptQueryParam = text(media?.encrypt_query_param)
+    const fullUrl = text(media?.full_url)
+    if (!encryptQueryParam && !fullUrl) return
+    const aesKey = text(img?.aeskey) ?? text(media?.aes_key)
+    const fileName = text(img?.file_name)
+    return {
+      kind: 'image', sourceId,
+      ...(fileName ? { fileName } : {}),
+      ...(encryptQueryParam ? { encryptQueryParam } : {}),
+      ...(fullUrl ? { fullUrl } : {}),
+      ...(aesKey ? { aesKey } : {}),
+      ...(fromQuote ? { fromQuote } : {}),
+    }
+  }
+  if (item.type === 4) {
+    const file = record(item.file_item)
+    const media = record(file?.media)
+    const encryptQueryParam = text(media?.encrypt_query_param)
+    const fullUrl = text(media?.full_url)
+    if (!encryptQueryParam && !fullUrl) return
+    const aesKey = text(media?.aes_key) ?? text(file?.aeskey)
+    const fileName = text(file?.file_name)
+    return {
+      kind: 'file', sourceId,
+      ...(fileName ? { fileName } : {}),
+      ...(encryptQueryParam ? { encryptQueryParam } : {}),
+      ...(fullUrl ? { fullUrl } : {}),
+      ...(aesKey ? { aesKey } : {}),
+      ...(fromQuote ? { fromQuote } : {}),
+    }
+  }
+}
+
+function capQuoteText(value: string): string {
+  const trimmed = value.trim()
+  const chars = Array.from(trimmed)
+  return chars.length > 1000 ? chars.slice(0, 1000).join('') + '…' : trimmed
+}
+
+/** 把原始 iLink 消息收敛为私聊文字（含语音转写）、引用上下文与图片/文件附件。 */
 export function extractInboundText(raw: unknown): IlinkInboundMessage | undefined {
   const message = record(raw)
   if (!message) return
@@ -112,16 +167,69 @@ export function extractInboundText(raw: unknown): IlinkInboundMessage | undefine
   const id = message.message_id ?? message.msg_id ?? message.seq ?? message.client_id
   const messageId = typeof id === 'string' || typeof id === 'number' ? String(id) : undefined
   const items = Array.isArray(message.item_list) ? message.item_list : []
-  const content = items.flatMap(item => {
+  const textParts: string[] = []
+  const directAttachments: IlinkInboundAttachment[] = []
+  const quotedParts: string[] = []
+  const quotedAttachments: IlinkInboundAttachment[] = []
+  let hasRef = false
+  const collectRef = (refRaw: unknown) => {
+    const ref = record(refRaw)
+    if (!ref) return
+    hasRef = true
+    const refItem = record(ref.message_item)
+    let matchedMedia = false
+    if (refItem) {
+      if (refItem.type === 1) {
+        const quoted = text(record(refItem.text_item)?.text)
+        if (quoted) quotedParts.push(quoted)
+      } else if (refItem.type === 3) {
+        const quoted = text(record(refItem.voice_item)?.text)
+        if (quoted) quotedParts.push(quoted)
+      } else if (refItem.type === 2 || refItem.type === 4) {
+        const attachment = extractMediaAttachment(refItem, 'quote-' + (quotedAttachments.length + 1), true)
+        if (attachment) { quotedAttachments.push(attachment); matchedMedia = true }
+      }
+    }
+    if (!quotedParts.length && !matchedMedia) {
+      const title = text(ref.title)
+      if (title) quotedParts.push(title)
+    }
+  }
+  for (const item of items) {
     const entry = record(item)
-    return entry?.type === 1 && text(record(entry.text_item)?.text) ? [record(entry.text_item)!.text as string] : []
-  }).join('\n').trim()
-  if (!senderId || !contextToken || !messageId || !messageId.trim() || !content) return
+    if (!entry) continue
+    if (entry.type === 1) {
+      const content = text(record(entry.text_item)?.text)
+      if (content) textParts.push(content)
+    } else if (entry.type === 3) {
+      const content = text(record(entry.voice_item)?.text)
+      if (content) textParts.push(content)
+    } else if (entry.type === 2 || entry.type === 4) {
+      const attachment = extractMediaAttachment(entry, 'part-' + (directAttachments.length + 1))
+      if (attachment) directAttachments.push(attachment)
+    }
+    if (entry.ref_msg !== undefined) collectRef(entry.ref_msg)
+  }
+  if (!hasRef && message.ref_msg !== undefined) collectRef(message.ref_msg)
+  const attachments = directAttachments.length ? directAttachments : quotedAttachments
+  const quotedText = quotedParts.length ? capQuoteText(quotedParts.join('\n')) : undefined
+  const body = textParts.join('\n').trim()
+  const isCommandOrConfirm = body.startsWith('/') || body.startsWith('\\') || body === '确认' || body === '取消'
+  const finalText = quotedText && !isCommandOrConfirm
+    ? (body ? `[引用消息]\n${quotedText}\n\n${body}` : `[引用消息]\n${quotedText}`)
+    : body
+  if (!senderId || !contextToken || !messageId || !messageId.trim() || (!finalText && !attachments.length)) return
   const ms = typeof message.create_time_ms === 'number' ? message.create_time_ms
     : typeof message.create_time === 'number' ? message.create_time * 1000 : undefined
   const receivedAt = ms !== undefined && Number.isFinite(ms) && ms > 0 ? Math.min(ms, Date.now()) : Date.now()
-  return { senderId, contextToken, messageId, text: content, receivedAt }
+  return {
+    senderId, contextToken, messageId, text: finalText, receivedAt,
+    ...(quotedText ? { quotedText } : {}),
+    ...(attachments.length ? { attachments } : {}),
+  }
 }
+
+export const extractInboundMessage = extractInboundText
 
 /** iLink HTTPS JSON 协议层：无游标、定时器或令牌缓存，便于用假 fetch 单测。 */
 export class IlinkApi {

@@ -24,7 +24,7 @@
 | `src/core/ports/files.ts`、`src/core/services/files.ts`、`src/host/dsh-files.ts` | 托管文件、存储/字节流契约、文件授权及可注入的 DSH 文件桥。 |
 | `src/formatting/markdown.ts` | 从 `dsh-chat-bot/formatting` 导入 `markdownToPlainText(text)` 可获得完整纯文本。需要限制回复长度的渠道可用 `markdownToPlainTextChunks(text)` 逐段读取。 |
 | `src/channels/qq/` | `index.ts` 为入口，`client.ts` 创建 SDK 客户端，`adapter.ts` 转换消息与回复；`types.ts`、`config.ts`、`reply.ts` 分别维护契约、配置和回复策略。 |
-| `src/channels/weixin/` | `index.ts` 为入口，`types.ts` 定义客户端契约，`store.ts` 维护本机凭据与游标，`ilink.ts` 封装 iLink HTTPS 接口，`client.ts` 实现 ClawBot 长轮询与上下文兜底，`reply.ts` 负责私聊排版，`login.ts` 负责扫码登录，`adapter.ts` 负责消息归一化与私有上下文恢复。 |
+| `src/channels/weixin/` | `index.ts` 为入口，`types.ts` 定义客户端契约，`store.ts` 维护本机凭据与游标，`ilink.ts` 封装 iLink HTTPS 接口（含语音转写与引用解析），`media.ts` 负责 CDN 加密媒体下载与 AES-128-ECB 解密，`client.ts` 实现 ClawBot 长轮询与上下文兜底，`reply.ts` 负责私聊排版，`login.ts` 负责扫码登录，`adapter.ts` 负责消息归一化与私有上下文恢复。 |
 | `src/handlers/echo.ts`、`src/handlers/dsh.ts` | 独立联调回复和原 QQ 业务入口的兼容门面。 |
 | `src/runtime/` | 配置归一化、逻辑 Bot 与多账号装配、统一生命周期。 |
 | `src/host/runtime.ts`、`src/host/config.ts`、`src/host/dsh-gateway.ts` | 原运行入口、配置和网关类型的兼容导出。 |
@@ -279,7 +279,7 @@ npm run weixin:echo
 
 `npm run weixin:login` 在终端渲染二维码，确认后把 `botId`、`baseURL`、`botToken` 与扫码 `ownerUserId` 写入本机私有目录；设置 `WEIXIN_DEBUG_PROTOCOL=1` 可输出不含令牌与正文的接口调试摘要。`dsh web` 启动时若未显式设置 `CHAT_BOT_CHANNELS` 且未设 `WEIXIN_ENABLED=0`，会自动加载已扫码账号，`.env` 中对应变量可覆盖默认值；外部仍可通过 `weixinClientFactory` 或 `botChannelFactories` 注入自定义客户端。
 
-当前适配器范围为私聊文字（含私聊 `/ws` 工作区读写编辑）；`ClawBotWeixinClient` 默认按 `150000` 毫秒（可通过 `WEIXIN_REPLY_TTL_MS` 调整）校验 `contextToken` 有效性，原令牌过期时优先借用同一用户最近一次入站消息的新鲜 `contextToken` 送达，均过期则标为 `expired` 交由 `/result` 取回。群聊与多媒体附件留待后续扩展。
+当前适配器范围为私聊消息（含文本、语音转写文字、图片与文档附件入站、引用消息上下文及私聊 `/ws` 工作区读写编辑）；入站图片与文件在核心鉴权后按需从 iLink CDN 下载并经 AES-128-ECB 解密，接入 DSH 原生看图与 `read_attachment` 工具。`ClawBotWeixinClient` 默认按 `150000` 毫秒（可通过 `WEIXIN_REPLY_TTL_MS` 调整）校验 `contextToken` 有效性，原令牌过期时优先借用同一用户最近一次入站消息的新鲜 `contextToken` 送达，均过期则标为 `expired` 交由 `/result` 取回。群聊、出站文件发送与引用展开留待后续扩展。
 
 ### 文件接口与接入边界
 

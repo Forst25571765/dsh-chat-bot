@@ -1,4 +1,5 @@
 import type { ChannelAdapter, ChatMessage } from '../../core/contracts.js'
+import type { IncomingAttachment } from '../../core/ports/files.js'
 
 /** 微信协议客户端契约；适配器可注入实现，真实登录/网络客户端另行提供。 */
 export interface WeixinConfig {
@@ -22,6 +23,8 @@ export interface WeixinReplyTarget {
 /** 客户端归一化后的私聊文字，不表示微信后端原始 JSON 格式。 */
 export interface WeixinTextMessage extends Pick<ChatMessage, 'senderId' | 'messageId' | 'text' | 'attachments'> {
   readonly replyTarget: WeixinReplyTarget
+  readonly incomingFiles?: readonly IncomingAttachment[]
+  readonly incomingFilesFromQuote?: true
   readonly receivedAt?: number
   readonly expiresAt?: number
 }
