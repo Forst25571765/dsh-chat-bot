@@ -287,3 +287,32 @@ test('工作区工具从登记目录读取文本，保护本机配置和指向�
   assert.match(await read('README.md'), /demo-start/)
   for (const path of ['.env', '../other.txt', 'linked.txt', 'private-notes.txt']) await assert.rejects(read(path))
 })
+
+test('微信私聊主人可使用 /ws 切换、改名、摘要与只读工具，并与 QQ 工作区选择隔离', async t => {
+  const { bot, host, send } = workspaceBot(t, {
+    channels: [
+      { platform: 'qq', accountId: 'app', ownerUserId: 'alice', allowedUserIds: ['bob'], allowedGroupIds: ['group'] },
+      { platform: 'weixin', accountId: 'wx-app', ownerUserId: 'alice', allowedUserIds: ['bob'], allowedGroupIds: [] },
+    ],
+  })
+  const wx = (text, overrides = {}) => send(text, { platform: 'weixin', botId: 'wx-app', ...overrides })
+  assert.match(await wx('/ws list'), /当前.*default-workspace/)
+  assert.match(await wx('/ws use dsh-chat-bot'), /已切换.*dsh-chat-bot/)
+  await wx('微信项目问题')
+  const wxSession = host.prompts.at(-1).sessionId
+  assert.equal(host.creates.at(-1).workspaceId, 'w2')
+  assert.deepEqual([...host.sessions.get(wxSession).allowedTools].sort(),
+    ['list_workspace_files', 'read_workspace_file', 'search_workspace_files'])
+
+  // 同名用户在 QQ 仍保持默认工作区，两者互不串台
+  await send('QQ 默认工作区问题')
+  assert.equal(host.creates.at(-1).workspaceId, 'w1')
+  assert.notEqual(host.prompts.at(-1).sessionId, wxSession)
+
+  assert.match(await wx('/ws rename 微信联调'), /微信联调/)
+  assert.match(await wx('/ws summary'), /微信联调[\s\S]*微信项目问题/)
+  assert.equal(await wx('/ws history'), await wx('/ws summary'))
+  assert.match(await wx('/ws use w2', { senderId: 'bob', chatId: 'bob' }), /管理员/)
+  assert.match(await wx('/ws summary', { senderId: 'bob', chatId: 'bob' }), /管理员/)
+  assert.ok(bot)
+})

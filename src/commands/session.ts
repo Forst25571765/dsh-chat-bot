@@ -3,7 +3,7 @@ import type { CommandRegistry } from '../core/commands/registry.js'
 import type { CommandContext } from '../core/commands/types.js'
 
 export function registerSessionCommands(registry: CommandRegistry<CommandContext>): void {
-  registry.register({ id: 'workspace.select', name: 'ws', description: '管理 QQ 私聊工作区，查看历史摘要',
+  registry.register({ id: 'workspace.select', name: 'ws', description: '管理私聊工作区，查看历史摘要',
     usage: '[list [页码] | use 工作区名或ID | rename 新名称 | summary | history]',
     permissions: ['workspace.select'], execution: 'serial',
     execute({ args, message, signal, services: { sessions } }) {

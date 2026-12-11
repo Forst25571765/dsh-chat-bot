@@ -106,7 +106,7 @@ export class HostAccess {
   }
 
   private workspaceReadable(route?: ConversationRoute): boolean {
-    if (!route || route.attachmentReading || route.platform !== 'qq'
+    if (!route || route.attachmentReading
       || route.chatType !== 'direct' || route.executionMode === 'restricted' || !this.workspaceIds.includes(route.workspaceId)) return false
     const policy = this.auth.policy(route)
     return Boolean(policy && policy.enabled !== false && (!policy.permissions || policy.permissions.includes('workspace.select')))
@@ -115,7 +115,7 @@ export class HostAccess {
   workspaceTask(agent: HostAgent | undefined) {
     const task = agent && this.currentTask(agent)
     if (!task || task.cancelRequested || task.session.native || !this.workspaceReadable(task.session.route)) {
-      throw new BotError('WORKSPACE_SCOPE', '只能由 Bot 主人在 QQ 私聊中读取本次任务获准的工作区。')
+      throw new BotError('WORKSPACE_SCOPE', '只能由 Bot 主人在私聊中读取本次任务获准的工作区。')
     }
     this.auth.require(task.message, 'workspace.select')
     return task

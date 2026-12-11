@@ -104,7 +104,7 @@ export class BotApplication {
     const parsed = commands.parse(message.text)
     if (parsed.kind !== 'text' || hasIncomingFiles || message.attachments?.length || message.replyToMessageId || this.attachmentReference(message)) return parsed
     if (this.delivery.details.reader(message)?.expand === message.text.trim()) return { kind: 'expand' as const }
-    if (!['确认', '取消'].includes(message.text.trim()) || message.platform !== 'qq' || message.chatType !== 'direct') return parsed
+    if (!['确认', '取消'].includes(message.text.trim()) || message.chatType !== 'direct') return parsed
     const event = store.getEvent(requestIdFor(message))
     const args = event ? (event.commandId === 'interaction.input' ? event.args : undefined) : this.services.interactions.workspaceEditReply(message)
     const command = commands.get('interaction.input')

@@ -10,7 +10,7 @@ export class InteractionService {
 
   workspaceEditReply(message: ChatMessage): string | undefined {
     const text = message.text.trim()
-    if (message.platform !== 'qq' || message.chatType !== 'direct' || (text !== '确认' && text !== '取消')) return
+    if (message.chatType !== 'direct' || (text !== '确认' && text !== '取消')) return
     const { store, router, auth } = this.options
     const key = router.keyFor(message)
     const session = router.currentSession(key)

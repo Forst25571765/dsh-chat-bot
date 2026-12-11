@@ -9,7 +9,7 @@
 | 能力 | 当前实现 |
 | --- | --- |
 | QQ | 官方 SDK、私聊与群 @、文字收发、被动回复和恢复地址、渠道专属显示与时效策略。 |
-| 微信 | 可注入 WeixinClient 的文字适配器、就绪通知、原路回复；满足明确有效性条件时可持久化恢复上下文。真实登录/网络客户端另行提供。 |
+| 微信 | 内置 ClawBot（iLink）私聊文字客户端、扫码登录、独立 echo、私有存储、就绪/重连、输入态提示、Markdown 纯文本排版、新鲜 `contextToken` 兜底及动态回复恢复；保留外部客户端注入。 |
 | 核心业务 | 分渠道授权、统一队列与去重、注册命令、共享/按成员会话、任务控制、管理员自动审批与补充输入。 |
 | 长期记忆 | 显式保存、列表、删除、按受众范围检索，并将选中资料交给目标 DSH 回合。 |
 | 文件扩展 | Bot 私有存储及过期清理、DSH 原生图片与通用附件、附件只读讨论和 PDF 按页提取。渠道适配器接入文件收发及原附件消息引用，可注入文件桥登记产物并恢复投递。 |
@@ -65,11 +65,11 @@ flowchart LR
 | [core/ports/](./src/core/ports/) | 渠道、后端、日志及分职责仓储接口。 |
 | [commands/](./src/commands/) | 内置命令注册模块。 |
 | [channels/qq/](./src/channels/qq/) | index 统一入口；types 定义契约，client 创建 SDK 客户端，adapter 转换消息，config/reply 维护配置与回复策略。 |
-| [channels/weixin/](./src/channels/weixin/) | index 统一入口、types 客户端契约和 adapter 消息适配与回复恢复。 |
+| [channels/weixin/](./src/channels/weixin/) | index 统一入口、types 契约、store 私有凭据与游标、ilink 协议层、client ClawBot 长轮询与上下文兜底、reply 私聊排版、login 扫码登录、adapter 消息适配与恢复。 |
 | [host/](./src/host/) | DSH 协议实现和原入口兼容门面。 |
 | [storage/](./src/storage/) | BotStore 与逻辑 Bot 的数据文件定位。 |
 | [runtime/](./src/runtime/) | createBot、startDshBot 和环境配置读取。 |
-| [index.ts](./src/index.ts)、[standalone.ts](./src/standalone.ts) | DSH 插件入口和独立 QQ echo 联调入口。 |
+| [index.ts](./src/index.ts)、[standalone.ts](./src/standalone.ts)、[weixin-login.ts](./src/weixin-login.ts)、[weixin-echo.ts](./src/weixin-echo.ts) | DSH 插件入口、QQ 独立 echo 联调入口、微信扫码登录入口和微信独立 echo 入口。 |
 
 ## 3. 身份与会话作用域
 
@@ -186,7 +186,7 @@ QQ 私聊对已完成的 DSH 回答启用 `ReplyPolicy.reader`。排版后不超
 
 ChannelRegistry 按原平台和账号恢复，不改发其他在线渠道。RecoveryService 只跟踪原任务，分页扫描待投递记录；离线账号的记录不会挡住后续在线账号。重新就绪只更新账号状态，恢复循环每个逻辑 Bot 只有一个。
 
-微信回复 token 只放在私有上下文仓储，通用回复地址保存版本和 contextRef。持久化恢复需有客户端 canReply 校验或明确本地预算；缺少这些条件时只提供在线 reply，不宣称支持重启恢复。缺失、过期或归属不符时阻止恢复，由原聊天的新 `/result` 获取本人可用结果。
+微信回复 token 只放在私有上下文仓储与 `0o600` 本机凭据文件中，通用回复地址保存版本和 contextRef。`DeliveryService.canSend()` 在领取发送权前会调用可选的 `ChannelAdapter.canReply`；微信侧在原消息 `contextToken` 过期时可借用同用户最近入站的新鲜 `contextToken` 送达，均无效时在领取前即标为 `expired`，由原聊天的新 `/result` 取回。缺失、过期或归属不符时阻止恢复。
 
 ## 9. 后端、存储与生命周期
 

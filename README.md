@@ -2,7 +2,7 @@
 
 项目使用 TypeScript。一个逻辑 Bot 统一管理授权、注册命令、会话、任务和长期记忆，通过渠道适配器接入 QQ、微信等平台，通过后端接口调用 DSH。QQ 使用腾讯官方 `@tencent-connect/qqbot-nodejs`；独立运行入口用于 QQ echo 收发联调，回复“收到：原文”。
 
-核心已实现多渠道授权、命令注册、多策略会话、任务控制、原生交互、显式长期记忆和恢复投递。QQ 可以直接装配运行；微信已提供可注入客户端的文字适配器，真实登录与网络客户端需另行提供。两个渠道共用业务服务，默认分别保存历史和个人记忆。
+核心已实现多渠道授权、命令注册、多策略会话、任务控制、原生交互、显式长期记忆和恢复投递。QQ 可通过官方 SDK 装配运行；微信已内置基于 iLink 协议的 ClawBot 私聊文字客户端（支持扫码绑定、长轮询游标、输入态提示、Markdown 纯文本排版与新鲜 contextToken 兜底恢复），同时保留外部 `weixinClientFactory` 注入能力。两个渠道共用业务服务，默认分别保存历史和个人记忆。
 
 ## 文档导航
 
@@ -24,7 +24,7 @@
 | `src/core/ports/files.ts`、`src/core/services/files.ts`、`src/host/dsh-files.ts` | 托管文件、存储/字节流契约、文件授权及可注入的 DSH 文件桥。 |
 | `src/formatting/markdown.ts` | 从 `dsh-chat-bot/formatting` 导入 `markdownToPlainText(text)` 可获得完整纯文本。需要限制回复长度的渠道可用 `markdownToPlainTextChunks(text)` 逐段读取。 |
 | `src/channels/qq/` | `index.ts` 为入口，`client.ts` 创建 SDK 客户端，`adapter.ts` 转换消息与回复；`types.ts`、`config.ts`、`reply.ts` 分别维护契约、配置和回复策略。 |
-| `src/channels/weixin/` | `index.ts` 为入口，`types.ts` 定义客户端契约，`adapter.ts` 负责消息归一化与私有回复上下文恢复。 |
+| `src/channels/weixin/` | `index.ts` 为入口，`types.ts` 定义客户端契约，`store.ts` 维护本机凭据与游标，`ilink.ts` 封装 iLink HTTPS 接口，`client.ts` 实现 ClawBot 长轮询与上下文兜底，`reply.ts` 负责私聊排版，`login.ts` 负责扫码登录，`adapter.ts` 负责消息归一化与私有上下文恢复。 |
 | `src/handlers/echo.ts`、`src/handlers/dsh.ts` | 独立联调回复和原 QQ 业务入口的兼容门面。 |
 | `src/runtime/` | 配置归一化、逻辑 Bot 与多账号装配、统一生命周期。 |
 | `src/host/runtime.ts`、`src/host/config.ts`、`src/host/dsh-gateway.ts` | 原运行入口、配置和网关类型的兼容导出。 |
@@ -32,7 +32,7 @@
 | `src/host/interactions.ts` | 自动同意当前管理员任务的审批、拒绝普通用户审批，桥接补充问题并维护宿主 timed wait 声明。 |
 | `src/storage/file-store.ts`、`src/host/read-attachment.ts` | 私有附件存储、过期清理，以及 DSH 按需读取 Word、纯文本、Markdown 和 PDF 的工具。 |
 | `src/storage/` | SQLite schema v3、稳定文件映射、事务与单实例锁；保存业务状态、记忆和回复引用。 |
-| `src/index.ts`、`src/standalone.ts` | 分别提供 DSH 插件入口和独立运行入口。 |
+| `src/index.ts`、`src/standalone.ts`、`src/weixin-login.ts`、`src/weixin-echo.ts` | 分别提供 DSH 插件入口、QQ 独立运行入口、微信扫码登录 CLI 与微信独立 echo 联调入口。 |
 | `.nvmrc`、`.npmrc`、`package.json`、`package-lock.json` | 声明开发环境、依赖版本及完整依赖树。 |
 | `.env.example`、`config/` | 提供个人 QQ 凭据与 DSH 模型配置模板。 |
 | `tests/` | 使用模拟客户端验证收发、过滤、去重、取消和错误恢复。 |
@@ -49,6 +49,7 @@
 | DSH | `0.2.2-rc.5` | `package.json#engines.dsh` |
 | pnpm | `11.28.5`，仅供 DSH 管理插件 | 宿主安装步骤 |
 | QQ SDK | `1.0.6` | `package.json#dependencies` |
+| `qrcode-terminal` | `0.12.0` | `package.json#dependencies` |
 | TypeScript | `5.9.3` | `package.json#devDependencies` |
 | Node.js 类型定义 | `24.19.4` | `package.json#devDependencies` |
 
@@ -187,7 +188,7 @@ const ping: CommandDefinition<CommandContext> = {
 
 ### 会话与任务命令
 
-Bot 主人可以在 QQ 私聊中使用以下工作区命令。
+Bot 主人可以在私聊（QQ 与微信）中使用以下工作区命令。
 
 | 命令 | 在 QQ 中的效果 |
 | --- | --- |
@@ -200,9 +201,9 @@ Bot 主人可以在 QQ 私聊中使用以下工作区命令。
 
 选择按 QQ 账号、私聊及发送者保存。DSH 重启后，下一条提问会恢复原会话并重新安装工具权限。每个工作区保留独立的会话、记忆和文件范围。群聊使用默认工作区。`/new` 会在当前工作区开启新会话。
 
-主人选好工作区后，可以在 QQ 文字私聊中请 DSH 查找项目目录或代码。DSH 可用 `list_workspace_files` 列目录，用 `search_workspace_files` 按文件路径或正文关键词查找，再用 `read_workspace_file` 核对上下文。正文命中带相对路径和从 1 开始的行号。三个工具都遵守项目及子目录的 `.gitignore`，并跳过隐藏项、依赖目录和符号链接。
+主人选好工作区后，可以在私聊中请 DSH 查找项目目录或代码。DSH 可用 `list_workspace_files` 列目录，用 `search_workspace_files` 按文件路径或正文关键词查找，再用 `read_workspace_file` 核对上下文。正文命中带相对路径和从 1 开始的行号。三个工具都遵守项目及子目录的 `.gitignore`，并跳过隐藏项、依赖目录和符号链接。
 
-**在 QQ 私聊里确认文件修改。** 主人用 `/ws use` 选中额外工作区后，可发「把 README.md 里那句旧说明改成这句新说明」。Bot 会发出文件路径、行号、原文（`-`）和替换文本（`+`）。在原私聊直接回「确认」，DSH 按预览时的文件版本写入。回「取消」则放弃。其他人已修改文件时，需要看新的预览再确认。每条请求可以改一个已有 UTF-8 文本文件的一处内容，差异须能完整放进一条预览。写入沿用 DSH 的文件版本检查和沙箱策略。
+**在私聊里确认文件修改。** 主人用 `/ws use` 选中额外工作区后，可发「把 README.md 里那句旧说明改成这句新说明」。Bot 会发出文件路径、行号、原文（`-`）和替换文本（`+`）。在原私聊直接回「确认」，DSH 按预览时的文件版本写入。回「取消」则放弃。其他人已修改文件时，需要看新的预览再确认。每条请求可以改一个已有 UTF-8 文本文件的一处内容，差异须能完整放进一条预览。写入沿用 DSH 的文件版本检查和沙箱策略。
 
 编辑使用额外工作区的文字会话。默认工作区管理员会话沿用宿主的原生工具，附件会话继续按只读权限处理。显式配置渠道 `permissions` 时，编辑需要 `chat.submit`、`task.read`、`workspace.select`、`workspace.edit` 和 `interaction.answer`。文字确认复用已启用的 `interaction.input`。预览过期或宿主重启后，重新发送修改请求即可。
 
@@ -252,23 +253,33 @@ Bot 主人可以在 QQ 私聊中使用以下工作区命令。
 
 ### 微信渠道接口
 
-微信契约及适配器由 `dsh-chat-bot/weixin` 导出：
+微信契约、ClawBot 客户端与适配器由 `dsh-chat-bot/weixin` 导出：
 
 ```ts
-import { createWeixinAdapter, type WeixinClient } from 'dsh-chat-bot/weixin'
+import { createWeixinAdapter, createClawBotWeixinClient, type WeixinClient } from 'dsh-chat-bot/weixin'
 ```
 
-| 类型 | 约定 |
+| 组件/类型 | 约定 |
 | --- | --- |
 | `WeixinConfig` | 保存已绑定账号的 `botId`、`baseURL` 和个人凭据引用 `tokenRef`。 |
-| `WeixinReplyTarget` | 保留目标用户及入站 `contextToken`，供原路回复使用。 |
+| `WeixinReplyTarget` | 保留目标用户、入站 `contextToken` 与 `receivedAt`，供原路回复与动态时效检查使用。 |
 | `WeixinTextMessage` | 统一私聊文字、发送者、原消息 ID 和回复上下文。 |
-| `WeixinClient` | 持续接收消息的 `listen`、回复文字的 `sendText`，均接收 `AbortSignal`；可提供原生 `canReply` 有效性检查。 |
-| `createWeixinAdapter` | 已实现，将已登录的客户端接入公共 `ChannelAdapter`，跟踪就绪与在途回调。 |
+| `WeixinClient` | 持续接收消息的 `listen`、回复文字的 `sendText`、可选 `canReply` 有效性校验和 `startTyping` 输入态提示，均接收 `AbortSignal`。 |
+| `ClawBotWeixinClient` | 基于 iLink HTTPS JSON 协议实现扫码后长轮询（`getupdates`）、游标持久化、退避重连、`errcode -14` 停机、`sendmessage` 校验、`sendtyping` 输入态和同用户新鲜 `contextToken` 兜底。 |
+| `WeixinLocalStore` | 按账号摘要隔离保存 `0o600` 凭据和同步游标至 `$DSH_HOME/plugins/dsh-chat-bot/weixin/`。 |
+| `createWeixinAdapter` | 将 `WeixinClient` 接入公共 `ChannelAdapter`，负责私聊排版（`weixinReplyPolicy`）、输入态生命周期与私有上下文恢复。 |
 
-这些接口是本项目的适配契约。实际客户端处理登录、鉴权、轮询、重连和平台响应校验，适配器将事件转换为 `platform: 'weixin'` 的 `Delivery`。协议 token 保留在私有回复上下文中，不传给模型或通用日志。只有提供上下文仓储，并明确设置本地回复预算或原生有效性检查时，才开放跨进程回复恢复；否则仅支持在线原消息回复。
+扫码绑定与独立联调：
 
-当前适配器范围为私聊文字。通过 `WEIXIN_BOT_ID`、`WEIXIN_BOT_BASE_URL`、`WEIXIN_BOT_TOKEN_REF`、`WEIXIN_ALLOWED_USER_IDS` 配置账号，或使用 `CHAT_BOT_CHANNELS`；DSH 入口还须注入 `weixinClientFactory` 或对应的 `botChannelFactories` 工厂。只填写环境变量不会产生真实微信连接，群聊和其他消息类型待所选协议接入。
+```sh
+npm run build
+npm run weixin:login
+npm run weixin:echo
+```
+
+`npm run weixin:login` 在终端渲染二维码，确认后把 `botId`、`baseURL`、`botToken` 与扫码 `ownerUserId` 写入本机私有目录；设置 `WEIXIN_DEBUG_PROTOCOL=1` 可输出不含令牌与正文的接口调试摘要。`dsh web` 启动时若未显式设置 `CHAT_BOT_CHANNELS` 且未设 `WEIXIN_ENABLED=0`，会自动加载已扫码账号，`.env` 中对应变量可覆盖默认值；外部仍可通过 `weixinClientFactory` 或 `botChannelFactories` 注入自定义客户端。
+
+当前适配器范围为私聊文字（含私聊 `/ws` 工作区读写编辑）；`ClawBotWeixinClient` 默认按 `150000` 毫秒（可通过 `WEIXIN_REPLY_TTL_MS` 调整）校验 `contextToken` 有效性，原令牌过期时优先借用同一用户最近一次入站消息的新鲜 `contextToken` 送达，均过期则标为 `expired` 交由 `/result` 取回。群聊与多媒体附件留待后续扩展。
 
 ### 文件接口与接入边界
 

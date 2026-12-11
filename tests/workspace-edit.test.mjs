@@ -11,7 +11,7 @@ import { qqReplyPolicy } from '../dist/channels/qq/reply.js'
 
 const taskTimeoutMs = 60_000
 
-async function setup(t, { permissions, interactionTimeoutMs = taskTimeoutMs } = {}) {
+async function setup(t, { permissions, interactionTimeoutMs = taskTimeoutMs, platform = 'qq' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'qq-edit-'))
   const root = join(dir, 'project')
   mkdirSync(root)
@@ -43,13 +43,13 @@ async function setup(t, { permissions, interactionTimeoutMs = taskTimeoutMs } = 
   host.waterfall = async (name, ...args) => name === 'fs/write-intent' ? args.at(-1)() : ControlledHost.prototype.waterfall.call(host, name, ...args)
   const registry = new Map()
   host.tools.register = (tool, options) => { registry.set(tool.name, { tool, options }); return () => registry.delete(tool.name) }
-  const qq = new FakeChannel('qq', 'test')
+  const qq = new FakeChannel(platform, 'test')
   qq.replyPolicy.ttlMs = 90_000
   const controller = new AbortController()
   const running = startDshBot({ workspaceId: 'main', workspaceIds: ['project'], groupSessionMode: 'shared', dataDir: join(dir, 'state'),
     recoveryIntervalMs: 20, timeoutMs: taskTimeoutMs, interactionTimeoutMs }, [{ ...qq.identity, ownerUserId: 'alice', adminUserIds: ['carol'],
-    allowedUserIds: ['bob'], allowedGroupIds: ['class'], permissions }], host, controller.signal, { info() {}, warn() {}, error() {} },
-  { factories: { qq: () => qq } })
+    allowedUserIds: ['bob'], allowedGroupIds: platform === 'qq' ? ['class'] : [], permissions }], host, controller.signal, { info() {}, warn() {}, error() {} },
+  { factories: { [platform]: () => qq } })
   t.after(async () => { controller.abort(); await running; rmSync(dir, { recursive: true, force: true }) })
   await qq.started.promise
   let seq = 0
@@ -195,4 +195,20 @@ test('确认只对应当前私聊选定的工作区，全长预览不能展示�
   args.newText = '太长'.repeat(600)
   assert.match(await send('编辑'), /过长|缩小/)
   assert.equal(writes.length, 0)
+})
+
+test('微信私聊主人确认后调用 DSH 版本保护写入，取消不写入', async t => {
+  const { path, writes, send, waitForReply } = await setup(t, { platform: 'weixin' })
+  const original = '旧说明\n'
+  writeFileSync(path, original)
+  assert.match(await send('编辑'), /notes\.txt 第 1 行\n- 旧说明\n\+ 新说明/)
+  assert.equal(readFileSync(path, 'utf8'), original)
+  assert.match(await send('取消', { messageId: 'wx-cancel-edit' }), /取消/)
+  await waitForReply('wx-cancel-edit', '已取消修改 notes.txt')
+  assert.equal(writes.length, 0)
+  assert.match(await send('编辑'), /回复「确认」/)
+  await send('确认', { messageId: 'wx-confirm-edit' })
+  await waitForReply('wx-confirm-edit', '已写入 notes.txt')
+  assert.equal(writes.length, 1)
+  assert.equal(readFileSync(path, 'utf8'), '新说明\n')
 })

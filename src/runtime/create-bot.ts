@@ -170,8 +170,8 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles)
     bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore })
     const workspaceIds = new Set(config.workspaceIds)
-    if (host.tools?.register && bindings.some(binding => binding.platform === 'qq')) workspaceIds.add(config.workspaceId)
-    const editorFs = config.workspaceIds?.some(id => id !== config.workspaceId) && bindings.some(binding => binding.platform === 'qq')
+    if (host.tools?.register && bindings.length) workspaceIds.add(config.workspaceId)
+    const editorFs = config.workspaceIds?.some(id => id !== config.workspaceId) && bindings.length > 0
       ? workspaceEditFileSystem(host) : undefined
     access = integration.access = new HostAccess(host, store, bot.auth, [...workspaceIds], Boolean(editorFs))
     if (workspaceIds.size) {
