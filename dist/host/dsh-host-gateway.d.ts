@@ -23,6 +23,25 @@ export interface HostState {
 }
 /** 0.2.2-rc.5 中实际使用的宿主服务切面；不加载另一份宿主或模型 SDK。 */
 export interface HostSessionController {
+    resolveAgent?(sessionId: string): Promise<{
+        readonly agent: HostAgent;
+    } | {
+        readonly error: {
+            readonly code: string;
+        };
+    }>;
+    list?(request: Record<string, never>, signal: AbortSignal): Promise<{
+        readonly items: readonly {
+            readonly sessionId: string;
+            readonly updatedAt: number;
+            readonly blank: boolean;
+            readonly parentSessionId?: string;
+            readonly origin?: string;
+            readonly projections?: {
+                readonly values: Readonly<Record<string, unknown>>;
+            };
+        }[];
+    }>;
     create(request: {
         workspaceId: string;
         sessionId?: string;
@@ -30,17 +49,6 @@ export interface HostSessionController {
     }): Promise<{
         sessionId: string;
         agentPreset?: string;
-    }>;
-    list?(request: Record<string, never>, signal: AbortSignal): Promise<{
-        items: readonly {
-            readonly sessionId: string;
-            readonly origin?: string;
-        }[];
-    }>;
-    resolveAgent?(sessionId: string): Promise<{
-        agent: HostAgent;
-    } | {
-        error: unknown;
     }>;
     prompt(request: {
         requestId: string;
@@ -91,6 +99,8 @@ export interface HostSessionController {
 export interface HostWorkspaceRegistry {
     get(workspaceId: string): {
         readonly sessionIds: readonly string[];
+        readonly title?: string;
+        readonly path?: string;
     } | undefined;
     list?(): readonly {
         readonly id: string;
@@ -98,6 +108,22 @@ export interface HostWorkspaceRegistry {
         readonly sessionIds: readonly string[];
     }[];
     readonly archivedSessionIds?: readonly string[];
+}
+export interface HostWorkspaceController {
+    rename(request: {
+        workspaceId: string;
+        title: string;
+    }): Promise<{
+        workspace: {
+            workspaceId: string;
+            title: string;
+        };
+    }>;
+}
+export interface DshHostIntegration {
+    readonly host: HostControlContext;
+    readonly interactions: HostInteractions;
+    access?: HostAccess;
 }
 export declare function object(value: unknown): Record<string, unknown>;
 export declare class DshHostGateway implements DshGateway {
@@ -108,11 +134,10 @@ export declare class DshHostGateway implements DshGateway {
     private readonly files?;
     private readonly submitting;
     readonly sessionHistory: DshSessionHistory;
-    constructor(controller: HostSessionController, workspaces: HostWorkspaceRegistry, store: BackendRepository, integration?: {
-        readonly host: HostControlContext;
-        readonly interactions: HostInteractions;
-        readonly access?: HostAccess;
-    } | undefined, files?: DshFileBridge | undefined);
+    constructor(controller: HostSessionController, workspaces: HostWorkspaceRegistry, store: BackendRepository, integration?: DshHostIntegration | undefined, files?: DshFileBridge | undefined);
+    workspaceTitle(id: string): string | undefined;
+    renameWorkspace(id: string, title: string, signal: AbortSignal): Promise<string>;
+    workspaceTopics(id: string, limit: number, signal: AbortSignal): Promise<readonly string[]>;
     get fileSupport(): {
         input: boolean;
         output: boolean;
@@ -120,6 +145,10 @@ export declare class DshHostGateway implements DshGateway {
         readOnDemand: true | undefined;
     };
     private assertWorkspace;
+    /** 返回是否从磁盘恢复了 Agent，调用方据此刷新宿主的队列快照。 */
+    private prepareAccess;
+    private restoreAgent;
+    private sessionState;
     private assertSession;
     resumeSession(session: DshSession, signal: AbortSignal): Promise<void>;
     createSession(request: DshCreateSessionRequest, signal: AbortSignal): Promise<DshSession>;
@@ -130,7 +159,6 @@ export declare class DshHostGateway implements DshGateway {
     getTask(task: DshTaskRef, signal: AbortSignal): Promise<DshTaskSnapshot>;
     waitForTask(task: DshTaskRef, signal: AbortSignal): Promise<DshTaskOutcome>;
     isSessionBusy(session: DshSession, signal: AbortSignal): Promise<boolean>;
-    private sessionState;
     cancelTask(task: DshTaskRef, signal: AbortSignal): Promise<void>;
     respondToInteraction(task: DshTaskRef, response: DshInteractionResponse, signal: AbortSignal): Promise<void>;
 }

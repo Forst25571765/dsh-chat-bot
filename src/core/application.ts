@@ -14,7 +14,7 @@ import { MemoryService } from './services/memory.js'
 import { DeliveryService } from './services/delivery.js'
 import { RecoveryService } from './services/recovery.js'
 import { FileService } from './services/files.js'
-import { sameFileRefs } from './ports/files.js'
+import { sameFileRefs, type IncomingAttachment } from './ports/files.js'
 
 export interface BotApplicationOptions extends Omit<ServiceDependencies, 'commandLink'> {
   readonly commands: CommandRegistry<CommandContext>
@@ -22,8 +22,24 @@ export interface BotApplicationOptions extends Omit<ServiceDependencies, 'comman
 
 function sameMessage(left: ChatMessage, right: ChatMessage): boolean {
   return requestIdFor(left) === requestIdFor(right) && left.senderId === right.senderId && left.text === right.text
-    && left.replyToMessageId === right.replyToMessageId
+    && left.replyToMessageId === right.replyToMessageId && left.quotedReplyId === right.quotedReplyId
     && sameFileRefs(left.attachments, right.attachments)
+}
+
+function defaultAttachmentQuestion(files: readonly IncomingAttachment[] = []): string {
+  const images = files.filter(file => file.mediaType.startsWith('image/')).length
+  if (!images) return '请读取本次任务的附件，用中文总结能读到的内容，读不了时说明原因。'
+  const question = '请用一到三句中文简述每张图片，指出可辨认的关键文字或报错。'
+  return images === files.length ? question : question + '请一并简要概括所附文档的要点。'
+}
+
+function attachmentChatKey(message: ChatMessage): string {
+  return JSON.stringify(['attachment', message.platform, message.botId, message.chatType, message.chatId,
+    message.threadId ?? '', message.chatType === 'direct' ? message.senderId : ''])
+}
+
+function attachmentReferenceKey(message: ChatMessage, reference: string): string {
+  return JSON.stringify([attachmentChatKey(message), reference])
 }
 
 /** 业务入口仅协调核心服务，平台规则和具体宿主由接口注入。 */
@@ -33,14 +49,16 @@ export class BotApplication {
   readonly delivery: DeliveryService
   readonly recovery: RecoveryService
   private readonly controls = new KeyedQueue()
+  private readonly attachmentIntake = new KeyedQueue()
   private readonly historyChoices: HistoryChoices = new Map()
 
   constructor(readonly options: BotApplicationOptions) {
     options.store.bindBotIdentity(options.auth.botId, options.auth.identities())
     options.router.setModeResolver(message => options.auth.modeFor(message))
+    options.router.setWorkspaceAccessResolver(message => options.auth.allowed(message, ['workspace.select']))
     const dependencies: ServiceDependencies = { ...options, commandLink: (id, args) => options.commands.render(id, args),
       commandAllowed: (message, id) => this.commandAllowed(message, id) }
-    const files = new FileService(options.config, options.auth, options.fileStore)
+    const files = new FileService(options.config, options.auth, options.fileStore, options.router)
     this.delivery = new DeliveryService(dependencies, files, options.commands)
     this.services = this.createServices(options.auth, files)
     this.recovery = new RecoveryService(dependencies, this.delivery)
@@ -57,7 +75,7 @@ export class BotApplication {
     return Boolean(command && this.options.auth.commandAllowed(message, command))
   }
 
-  private createServices(auth: ServiceDependencies['auth'], files = new FileService(this.options.config, auth, this.options.fileStore)): CommandContext['services'] {
+  private createServices(auth: ServiceDependencies['auth'], files = new FileService(this.options.config, auth, this.options.fileStore, this.options.router)): CommandContext['services'] {
     const dependencies: ServiceDependencies = { ...this.options, auth, commandLink: (id, args) => this.options.commands.render(id, args),
       commandAllowed: (message, id) => this.commandAllowed(message, id) }
     const memory = new MemoryService(dependencies)
@@ -66,17 +84,94 @@ export class BotApplication {
       interactions: new InteractionService(dependencies) }
   }
 
-  isControlMessage(message: ChatMessage): boolean {
+  isControlMessage(message: ChatMessage, hasIncomingFiles = false): boolean {
     const event = this.options.store.getEvent(requestIdFor(message))
     if (event?.kind === 'task') return false
-    const parsed = this.options.commands.parse(message.text)
+    const parsed = this.parseMessage(message, hasIncomingFiles)
+    if (event?.kind === 'expand' || (!event && parsed.kind === 'expand')) return true
     const command = event?.commandId ? this.options.commands.get(event.commandId) : parsed.kind === 'command' ? parsed.command : undefined
     return (event?.kind === 'command' || parsed.kind === 'command') && command?.execution !== 'serial'
   }
 
-  isAttachmentDiscussion(message: ChatMessage): boolean {
+  isAttachmentDiscussion(message: ChatMessage, hasIncomingFiles = false): boolean {
     return this.options.commands.parse(message.text).kind === 'text'
-      && this.options.router.routeFor(message).attachmentMessageId !== undefined
+      && this.options.gateway.fileSupport?.readOnDemand === true
+      && (hasIncomingFiles || !!message.attachments?.length || !!message.replyToMessageId || !!this.attachmentReference(message))
+  }
+
+  private parseMessage(message: ChatMessage, hasIncomingFiles = false) {
+    const { commands, store } = this.options
+    const parsed = commands.parse(message.text)
+    if (parsed.kind !== 'text' || hasIncomingFiles || message.attachments?.length || message.replyToMessageId || this.attachmentReference(message)) return parsed
+    if (this.delivery.details.reader(message)?.expand === message.text.trim()) return { kind: 'expand' as const }
+    if (!['确认', '取消'].includes(message.text.trim()) || message.platform !== 'qq' || message.chatType !== 'direct') return parsed
+    const event = store.getEvent(requestIdFor(message))
+    const args = event ? (event.commandId === 'interaction.input' ? event.args : undefined) : this.services.interactions.workspaceEditReply(message)
+    const command = commands.get('interaction.input')
+    return args && command ? { kind: 'command' as const, command, name: command.name, args } : parsed
+  }
+
+  private attachmentReference(message: ChatMessage): string | undefined {
+    if (message.quotedReplyId) {
+      return this.options.store.getReplyContext(attachmentReferenceKey(message, message.quotedReplyId))?.messageId
+    }
+  }
+
+  private rememberAttachment(message: ChatMessage, sources: readonly string[]): void {
+    const { store } = this.options
+    for (const source of sources) {
+      const id = attachmentReferenceKey(message, source)
+      if (!store.getReplyContext(id)) store.putReplyContext({ id, platform: message.platform, accountId: message.botId,
+        chatId: message.chatId, messageId: message.messageId, receivedAt: Date.now(), data: requestIdFor(message) })
+    }
+  }
+
+  private async admitTask(message: ChatMessage, id: string, inputText: string, signal: AbortSignal,
+    context?: MessageContext): Promise<EventRecord> {
+    const { auth, gateway, router, store, config } = this.options
+    const incoming = context?.incomingFiles ?? []
+    const previous = store.getEvent(id)
+    const freshFile = !!message.attachments?.length || (incoming.length > 0 && !context?.incomingFilesFromQuote)
+    if (!freshFile && !message.replyToMessageId) {
+      // A replay keeps the original interpretation, even if the QQ quote has since been indexed.
+      const replyToMessageId = previous ? previous.message.replyToMessageId : this.attachmentReference(message)
+      if (replyToMessageId) message = { ...message, replyToMessageId }
+    }
+    if (incoming.length && (freshFile || !message.replyToMessageId)) {
+      auth.require(message, 'chat.submit', context?.source)
+      if (!gateway.fileSupport?.input) throw new BotError('FILE_INPUT_UNAVAILABLE', '当前 DSH 未接入附件读取。')
+      if (previous) {
+        if (previous.kind !== 'task' || previous.message.attachments?.length !== incoming.length) {
+          throw new BotError('EVENT_CONFLICT', '消息标识与原附件请求不一致。')
+        }
+        message = { ...message, attachments: previous.message.attachments }
+      } else {
+        const timeout = AbortSignal.timeout(config.timeoutMs)
+        try {
+          const attachments = await this.services.files.receiveBatch(message, incoming, AbortSignal.any([signal, timeout]))
+          message = { ...message, attachments }
+        } catch (error) {
+          if (timeout.aborted) throw new BotError('FILE_TIMEOUT', '附件接收超时，请重新发送原附件。')
+          throw error
+        }
+      }
+    }
+    const original = !message.attachments?.length && router.quotedEvent(message)
+    const originalWorkspace = original && original.kind === 'task' && original.message.attachments?.length ? original.workspaceId : undefined
+    const workspaceId = originalWorkspace ?? router.currentWorkspace(message)
+    if (!router.workspaceAllowed(message, workspaceId)) throw new BotError('WORKSPACE_SCOPE', '原附件的工作区已不在当前授权范围内。')
+    return store.transaction(() => {
+      const event = store.admitEvent({ id, message, kind: 'task', workspaceId, inputText: !inputText.trim()
+        && (incoming.length || message.attachments?.length || message.replyToMessageId) ? defaultAttachmentQuestion(incoming) : inputText })
+      if (!sameMessage(event.message, message)) throw new BotError('EVENT_CONFLICT', '消息标识与原请求不一致，已拒绝处理。')
+      if (event.kind === 'task' && event.message.attachments?.length && message.platform === 'qq') {
+        const sources = ['id:' + message.messageId]
+        if (message.messageIndex) sources.push('idx:' + message.messageIndex)
+        if (!freshFile && message.quotedReplyId) sources.push(message.quotedReplyId)
+        this.rememberAttachment(message, sources)
+      }
+      return event
+    })
   }
 
   private async handle(message: ChatMessage, signal: AbortSignal, context?: MessageContext): Promise<string | TrackedReply | undefined> {
@@ -88,17 +183,34 @@ export class BotApplication {
       if (address && (address.platform !== message.platform || address.botId !== message.botId || address.chatType !== message.chatType
         || address.chatId !== message.chatId || !address.messageId)) throw new BotError('REPLY_MISMATCH', '回复地址不属于当前渠道账号或聊天。')
       const id = requestIdFor(message)
-      const parsed = commands.parse(message.text)
-      if (parsed.kind === 'command' && message.attachments?.length) throw new BotError('FILE_COMMAND', '系统命令暂不接收附件，请将文件作为普通任务发送。')
+      const incoming = context?.incomingFiles
+      const freshFiles = Boolean(incoming?.length && !context?.incomingFilesFromQuote)
+      const parsed = this.parseMessage(message, Boolean(incoming?.length))
+      if (parsed.kind === 'command' && (message.attachments?.length || freshFiles)) throw new BotError('FILE_COMMAND', '系统命令暂不接收附件，请将文件作为普通任务发送。')
       const previousTask = store.getTask(id)
       const previousCommand = store.getCommand(id)
       if (previousTask && parsed.kind === 'command' && !sameMessage(previousTask.message, message)) return '该消息标识已用于任务，已拒绝重新解释为控制命令。'
       if (previousCommand && parsed.kind === 'text' && !sameMessage(previousCommand.message, message)) return '该消息标识已用于控制命令，已拒绝重新解释为任务。'
-      const proposed: EventRecord = parsed.kind === 'text' ? { id, message, kind: 'task', inputText: parsed.text }
-        : { id, message, kind: 'command', commandId: parsed.command?.id ?? 'unknown:' + parsed.name, args: parsed.args }
-      const event = store.admitEvent(proposed)
-      if (!sameMessage(event.message, message)) throw new BotError('EVENT_CONFLICT', '消息标识与原请求不一致，已拒绝处理。')
+      let event: EventRecord
+      if (parsed.kind === 'text') {
+        const admit = () => this.admitTask(message, id, parsed.text, signal, context)
+        event = incoming?.length || message.quotedReplyId || message.replyToMessageId
+          ? await this.attachmentIntake.run(attachmentChatKey(message), admit) : await admit()
+        message = event.message
+      } else {
+        const workspaceId = this.options.router.currentWorkspace(message)
+        event = store.admitEvent(parsed.kind === 'expand' ? { id, message, workspaceId, kind: 'expand' }
+          : { id, message, workspaceId, kind: 'command', commandId: parsed.command?.id ?? 'unknown:' + parsed.name, args: parsed.args })
+        if (!sameMessage(event.message, message)) throw new BotError('EVENT_CONFLICT', '消息标识与原请求不一致，已拒绝处理。')
+      }
+      if (event.workspaceId && this.options.router.workspaceFor(message) !== event.workspaceId) {
+        throw new BotError('WORKSPACE_SCOPE', '原消息的工作区已不在当前授权范围内。')
+      }
       if (event.kind === 'task') return await this.services.tasks.execute(message, signal, context, event.inputText ?? message.text)
+      if (event.kind === 'expand') {
+        return await this.controls.run(this.options.router.keyFor(message), async () =>
+          this.delivery.packet(await this.delivery.details.expand(message, address, signal)))
+      }
       const command = commands.get(event.commandId ?? (parsed.kind === 'command' ? parsed.command?.id ?? '' : ''))
       const execute = () => this.executeCommand(event, signal, context)
       return command?.execution === 'serial' ? await execute()
@@ -133,7 +245,7 @@ export class BotApplication {
         },
         help: () => commands.help((_required, candidate) => auth.commandAllowed(message, candidate)),
       })
-      permissions = command.permissions ?? []
+      permissions = [...command.permissions ?? [], ...(typeof result === 'string' ? [] : result.permissions ?? [])]
     } catch (error) {
       result = error instanceof BotError && error.code === 'USAGE' && command
         ? `用法：${commands.render(command.id)}${command.usage ? ' ' + command.usage : ''}\n${publicError(error)}` : publicError(error)
@@ -142,7 +254,8 @@ export class BotApplication {
     const files = typeof result === 'string' ? undefined : result.files
     const historyScope = typeof result === 'string' ? undefined : result.historyScope
     const item = store.enqueueOutbox({ id, routeKey: key, message, address: context?.replyAddress ?? record.replyAddress,
-      taskId: record.taskId, files, historyScope, text: this.delivery.format(text, router.currentSession(key)?.sessionId ?? '原会话', message),
+      taskId: record.taskId, files, historyScope, detail: typeof result === 'string' ? undefined : result.detail,
+      text: this.delivery.format(text, router.currentSession(key)?.sessionId ?? '原会话', message),
       kind: 'command', state: 'ready', permissions })
     store.saveCommand({ ...record, permissions, phase: 'done' })
     return this.delivery.packet(item)

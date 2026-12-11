@@ -3,10 +3,10 @@ import { BotError } from '../core/errors.js'
 import type { InteractionRepository, InputQuestion, InteractionRecord, TaskRecord } from '../core/ports/repositories.js'
 import { inputUnavailableText } from '../core/services/interaction.js'
 import type { DshInteractionResponse } from './dsh-gateway.js'
-import { object, type HostEvent } from './dsh-host-gateway.js'
+import { object, type HostEvent, type HostWorkspaceController } from './dsh-host-gateway.js'
 import { botRequestId } from './session-history.js'
 import type { HostScopedTools } from './access.js'
-import type { AttachmentToolRegistry } from './read-attachment.js'
+import type { TextToolRegistry } from './tool-registry.js'
 
 export interface HostAgent {
   readonly id: string
@@ -26,7 +26,10 @@ interface HostQuestionWaiter {
 
 export interface HostControlContext {
   get?(name: string): unknown
-  readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<AttachmentToolRegistry>
+  emit?(name: string, ...args: unknown[]): unknown
+  waterfall?(name: string, ...args: unknown[]): Promise<unknown>
+  readonly workspaceController?: HostWorkspaceController
+  readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<TextToolRegistry>
   readonly agents: {
     get(id: string): HostAgent | undefined
     turnBoundaryOf(session: HostAgent['session']): { readonly openTurnStartSeq: number | null; readonly lastTurn: number }
@@ -83,7 +86,16 @@ export class HostInteractions {
     return matches.length === 1 ? matches[0] : undefined
   }
 
-  private capture(request: HostQuestion, kind: 'approval' | 'input', next: () => unknown): unknown {
+  async confirmWorkspaceEdit(agent: HostAgent, prompt: string, signal: AbortSignal): Promise<boolean> {
+    const question: InputQuestion = { id: 'edit', question: prompt, intent: { kind: 'approval' },
+      options: [{ label: '确认' }, { label: '取消' }] }
+    const answer = await this.capture({ agent, signal, questions: [question] }, 'input', () => {
+      throw new BotError('WORKSPACE_SCOPE', '当前编辑任务已结束。')
+    }, true) as { answers: { selected: string[] }[] }
+    return answer.answers[0]?.selected[0] === '确认'
+  }
+
+  private capture(request: HostQuestion, kind: 'approval' | 'input', next: () => unknown, workspaceEdit = false): unknown {
     const agent = request.agent
     const task = agent && this.taskFor(agent)
     if (!agent || !task) return next()
@@ -97,9 +109,12 @@ export class HostInteractions {
       return Promise.reject(new BotError('ADMIN_REQUIRED', '普通问答会话不能执行需要系统交互的操作。'))
     }
     if (!this.canAnswer(task)) return Promise.reject(this.unavailableInput(task))
+    if (workspaceEdit && this.store.interactionsForTask(task.requestId).some(item => item.workspaceEdit)) {
+      throw new BotError('WORKSPACE_EDIT_EXISTS', '本条消息已经发起过修改，请从 QQ 发送新消息再提出下一处修改。')
+    }
     const id = kind + '-' + randomUUID()
     const questions = request.questions
-    const prompt = (questions ?? []).map(question => `${question.id}：${question.question}`
+    const prompt = workspaceEdit ? questions![0]!.question : (questions ?? []).map(question => `${question.id}：${question.question}`
       + (question.detail ? `\n${question.detail}` : '')
       + (question.options?.length ? `\n可选：${question.options.map(option => option.label).join(' / ')}` : '')).join('\n\n')
     // 补充问题须完整展示，不能截断后要求用户回答。
@@ -108,6 +123,7 @@ export class HostInteractions {
     }
     const record: InteractionRecord = {
       id, taskId: task.requestId, turn: task.turn!, kind, prompt, questions,
+      ...(workspaceEdit ? { workspaceEdit: true } : {}),
       hostCallId: request.wait?.callId, expiresAt: Date.now() + this.timeoutMs, state: 'pending',
     }
     this.store.saveInteraction(record)

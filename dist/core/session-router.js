@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { KeyedQueue } from './queue.js';
 import { BotError } from './errors.js';
+export const botSessionPrefix = 'bot-session-';
 /** 会话策略的唯一执行位置：私聊按聊天绑定，群聊按配置共享或按成员隔离。 */
 export function routeFor(message, policy) {
     const mode = policy.channels?.find(value => value.platform === message.platform && value.accountId === message.botId)?.groupSessionMode ?? policy.groupSessionMode;
@@ -20,6 +21,7 @@ export function routeKey(route) {
         route.workspaceId, route.platform, route.botId, route.chatType,
         route.chatId, route.threadId ?? '', route.memberId ? 'per-user' : 'shared', route.memberId ?? '',
         ...(route.executionMode === 'restricted' ? ['restricted'] : []),
+        ...(route.workspaceReading ? ['workspace-read'] : []),
         ...(route.attachmentReading ? ['attachment-read'] : []),
         ...(route.attachmentMessageId === undefined ? [] : [route.attachmentMessageId]),
     ]);
@@ -37,12 +39,60 @@ export class SessionRouter {
     gateway;
     creationQueue = new KeyedQueue();
     modeFor;
+    canSelectWorkspace;
     constructor(policy, store, gateway) {
         this.policy = policy;
         this.store = store;
         this.gateway = gateway;
     }
     setModeResolver(resolve) { this.modeFor = resolve; }
+    setWorkspaceAccessResolver(resolve) { this.canSelectWorkspace = resolve; }
+    selectionKey(message) {
+        if (this.canSelectWorkspace?.(message)) {
+            return JSON.stringify([message.platform, message.botId, message.chatId, message.senderId]);
+        }
+    }
+    currentWorkspace(message) {
+        const key = this.selectionKey(message);
+        const saved = key && this.store.getWorkspaceSelection?.(key);
+        return saved && this.policy.workspaceIds?.includes(saved) ? saved : this.policy.workspaceId;
+    }
+    workspaceFor(message) {
+        const event = this.store.getEvent?.(requestIdFor(message));
+        if (!event)
+            return this.currentWorkspace(message);
+        return event.workspaceId && this.workspaceAllowed(message, event.workspaceId) ? event.workspaceId : this.policy.workspaceId;
+    }
+    workspaceAllowed(message, workspaceId) {
+        return workspaceId === this.policy.workspaceId
+            || Boolean(this.canSelectWorkspace?.(message) && this.policy.workspaceIds?.includes(workspaceId));
+    }
+    availableWorkspaces() {
+        const ids = new Set([this.policy.workspaceId, ...this.policy.workspaceIds ?? []]);
+        return [...ids].flatMap(id => {
+            const title = this.gateway.workspaceTitle ? this.gateway.workspaceTitle(id) : id === this.policy.workspaceId ? id : undefined;
+            return title ? [{ id, title }] : [];
+        });
+    }
+    selectWorkspace(message, name) {
+        const key = this.selectionKey(message);
+        if (!key || !this.store.setWorkspaceSelection)
+            throw new BotError('WORKSPACE_SCOPE', '当前聊天无法切换工作区。');
+        const available = this.availableWorkspaces();
+        const exact = available.find(item => item.id === name);
+        const matches = exact ? [exact] : available.filter(item => item.title === name);
+        if (matches.length !== 1)
+            throw new BotError('WORKSPACE_SELECTION', '请从可用工作区中选择。名称相同时请使用工作区 ID。');
+        const selected = matches[0];
+        const oldKey = routeKey(this.routeForWorkspace(message, this.currentWorkspace(message)));
+        const newKey = routeKey(this.routeForWorkspace(message, selected.id));
+        this.store.setWorkspaceSelection(key, selected.id, oldKey === newKey ? [oldKey] : [oldKey, newKey]);
+        return selected.title;
+    }
+    queueKeyFor(message, hasIncomingFiles = false) {
+        return this.selectionKey(message) ?? (hasIncomingFiles && this.gateway.fileSupport?.readOnDemand
+            ? routeKey(this.routeForScope(message, true)) : this.keyFor(message));
+    }
     routeFor(message) {
         if (this.gateway.fileSupport?.readOnDemand) {
             if (message.attachments?.length)
@@ -62,14 +112,18 @@ export class SessionRouter {
         return this.store.getEvent?.(requestIdFor({ ...message, messageId: message.replyToMessageId }));
     }
     discussionRoute(message, attachmentMessageId) {
-        return { workspaceId: this.policy.workspaceId, platform: message.platform, botId: message.botId,
+        return { workspaceId: this.workspaceFor(message), platform: message.platform, botId: message.botId,
             chatType: message.chatType, chatId: message.chatId, threadId: message.threadId,
             attachmentReading: true, attachmentMessageId };
     }
     routeForScope(message, attachmentReading) {
+        return this.routeForWorkspace(message, this.workspaceFor(message), attachmentReading);
+    }
+    routeForWorkspace(message, workspaceId, attachmentReading = false) {
         const route = routeFor(message, this.policy);
         const restricted = this.modeFor?.(message) === 'restricted';
-        return { ...route, ...(restricted ? { executionMode: 'restricted' } : {}),
+        return { ...route, workspaceId, ...(workspaceId !== this.policy.workspaceId ? { workspaceReading: true } : {}),
+            ...(restricted ? { executionMode: 'restricted' } : {}),
             ...(attachmentReading ? { attachmentReading: true } : {}),
             ...((restricted || attachmentReading) && message.chatType === 'group' ? { memberId: message.senderId } : {}) };
     }
@@ -82,12 +136,18 @@ export class SessionRouter {
         return binding?.state === 'ready' ? binding.session : undefined;
     }
     taskKeysFor(message) {
-        return [routeKey(this.routeForScope(message, false)), routeKey(this.routeForScope(message, true))];
+        const regular = routeKey(this.routeForScope(message, false));
+        const keys = new Set([regular, routeKey(this.routeForScope(message, true))]);
+        const selected = this.store.sessionHistory?.selectedSession(regular);
+        if (selected)
+            keys.add(this.taskKeyFor(message, selected));
+        return [...keys];
     }
     taskKeyFor(message, session) {
-        const anchor = session.route.attachmentMessageId;
-        return routeKey(anchor === undefined ? this.routeForScope(message, Boolean(session.route.attachmentReading))
-            : this.discussionRoute(message, anchor));
+        const { attachmentMessageId, attachmentReading, workspaceId: original } = session.route;
+        const workspaceId = this.workspaceAllowed(message, original) ? original : this.workspaceFor(message);
+        return routeKey(attachmentMessageId === undefined ? this.routeForWorkspace(message, workspaceId, attachmentReading)
+            : { ...this.discussionRoute(message, attachmentMessageId), workspaceId });
     }
     getOrCreate(message, signal) {
         const route = this.routeFor(message);
@@ -105,7 +165,7 @@ export class SessionRouter {
                     key, state: 'creating',
                     generation: binding?.generation ?? 1,
                     ownerId: route.chatType === 'direct' ? message.senderId : route.memberId,
-                    session: { route, sessionId: 'bot-session-' + randomUUID(), presetId: this.policy.presetId },
+                    session: { route, sessionId: botSessionPrefix + randomUUID(), presetId: this.policy.presetId },
                 };
                 // 先记录期望 ID，进程在宿主创建后退出也能核对同一创建意图。
                 this.store.saveBinding(binding);

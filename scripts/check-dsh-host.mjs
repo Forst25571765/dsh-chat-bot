@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -127,6 +127,16 @@ class Adapter extends LlmAdapter {
         text = '电脑接续已完成'
       }
     }
+    if (input === 'native-read-image') {
+      const agent = ctx.agents.requireInitiator()
+      const [picture] = await hostUserAttachments(agent, options.signal)
+      assert.equal(picture?.type, 'image', '图片必须登记到 DSH 原生会话')
+      assert.ok(options.messages.some(message => message.content?.some(part => part.type === 'image'
+        && part.attachment.attachmentId === picture.attachment.attachmentId)), '图片必须到达模型请求')
+      const stored = await ctx.attachments.readImage(picture.attachment)
+      assert.ok(stored.data.length > 0)
+      text = `已读取图片 ${picture.attachment.width} × ${picture.attachment.height}`
+    }
     if (input === 'role-tool-smoke') {
       const agent = ctx.agents.requireInitiator()
       const tools = agent.ctx.get('tools')
@@ -136,22 +146,64 @@ class Adapter extends LlmAdapter {
         visible: ctx.tools.get('bot_smoke_operation', agent) !== undefined })
       text = result.results[0].result.isError ? 'operation-denied' : 'operation-allowed'
     }
-    if (input === 'native-read-attachment') {
+    if (input === 'native-search-project') {
       const agent = ctx.agents.requireInitiator()
       const tools = agent.ctx.get('tools')
-      assert.ok(contains(options, nativeReadFileId))
-      assert.ok(!contains(options, nativeReadMarker))
       const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
       try {
-        assert.deepEqual(tools.schemas(agent, toolSet).map(schema => schema.name), ['read_attachment'])
         const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
-          { type: 'tool-call', id: 'native-read', name: 'read_attachment', arguments: JSON.stringify({ fileId: nativeReadFileId }) },
+          { type: 'tool-call', id: 'native-list', name: 'list_workspace_files', arguments: '{}' },
+          { type: 'tool-call', id: 'native-search', name: 'search_workspace_files', arguments: JSON.stringify({ query: '中文搜索标记' }) },
+          { type: 'tool-call', id: 'native-search-file', name: 'search_workspace_files', arguments: JSON.stringify({ path: 'src/example.ts', query: '单文件标记' }) },
+        ] })
+        text = result.results.map(entry => entry.result.content.find(part => part.type === 'text')?.text).join('\n')
+      } finally { toolSet.dispose() }
+    }
+    if (input === 'native-edit-project') {
+      const agent = ctx.agents.requireInitiator()
+      const tools = agent.ctx.get('tools')
+      const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
+      try {
+        const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
+          { type: 'tool-call', id: 'edit-' + requests.length, name: 'edit_workspace_file',
+            arguments: JSON.stringify({ path: 'notes.txt', oldText: '旧说明', newText: '新说明' }) },
+        ] })
+        text = result.results[0].result.content.find(part => part.type === 'text')?.text ?? ''
+      } finally { toolSet.dispose() }
+    }
+    if (input === 'native-read-attachment' || input === 'native-read-word' || input === 'native-read-project') {
+      const agent = ctx.agents.requireInitiator()
+      const tools = agent.ctx.get('tools')
+      const attachment = input !== 'native-read-project'
+      const tool = attachment ? 'read_attachment' : 'read_workspace_file'
+      const manifest = options.messages.filter(message => message.role === 'user').flatMap(message => message.content ?? [])
+        .findLast(part => part.type === 'text' && part.text.includes('本轮附件清单'))
+      const args = attachment ? { fileId: manifest?.text.match(/file-[a-f0-9]{64}-[\w-]{36}/u)?.[0] } : { path: 'README.md' }
+      if (attachment) {
+        assert.ok(args.fileId, '模型输入须包含托管附件 ID')
+        if (input === 'native-read-attachment') assert.equal(args.fileId, nativeReadFileId)
+        assert.ok(!contains(options, input === 'native-read-word' ? '青竹四七' : nativeReadMarker))
+      }
+      const toolSet = await tools.resolve({ agent, modelSelection: { provider: 'local-smoke', model: 'local' }, signal: options.signal })
+      try {
+        const expected = attachment ? ['read_attachment'] : [
+          'edit_workspace_file', 'list_workspace_files', 'read_workspace_file', 'search_workspace_files',
+        ]
+        assert.deepEqual(tools.schemas(agent, toolSet).map(schema => schema.name).sort(), expected)
+        const result = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
+          { type: 'tool-call', id: 'native-read', name: tool, arguments: JSON.stringify(args) },
           { type: 'tool-call', id: 'native-denied', name: 'bot_smoke_operation', arguments: '{}' },
         ] })
         const [read, denied] = result.results
         assert.equal(read.result.isError, false, JSON.stringify(read.result.content))
         assert.equal(denied.result.isError, true)
         text = read.result.content.find(block => block.type === 'text').text
+        if (input === 'native-read-word') {
+          const project = await tools.execute({ agent, signal: options.signal, toolSet, calls: [
+            { type: 'tool-call', id: 'native-project-read', name: 'read_workspace_file', arguments: JSON.stringify({ path: 'README.md' }) },
+          ] })
+          assert.equal(project.results[0].result.isError, true)
+        }
       } finally { toolSet.dispose() }
     }
     if (input?.endsWith('\nnative-group-budget')) {
@@ -168,12 +220,12 @@ class Adapter extends LlmAdapter {
       ])
       assert.equal(cpp.isError, false, JSON.stringify(cpp.content))
       assert.ok(cpp.content[0].text.includes(cppBody.toString().trim()))
-      assert.equal(doc.isError, true)
-      assert.match(doc.content[0].text, /DSH 的文本读取工具无法读取/)
+      assert.equal(doc.isError, false, JSON.stringify(doc.content))
+      assert.match(doc.content[0].text, /Budget: 800 yuan/)
       attachmentSmoke.groupSession = agent.id
       attachmentSmoke.groupStarted = true
       await releaseGroupAnswer.promise
-      text = '程序返回 800。旧版 Word 文件已上传，DSH 文本工具无法读取。'
+      text = '程序返回 800。旧版 Word 正文也记录了相同预算。'
     }
     if (input?.endsWith('\nnative-group-followup')) {
       const agent = ctx.agents.requireInitiator()
@@ -502,13 +554,21 @@ try {
 
   stage = '附件上传、群聊和清理'
   const attachmentLifetime = new AbortController()
-  let receiveAttachmentMessage, fileIngress
+  let receiveAttachmentMessage, receiveProjectMessage, fileIngress
   const attachmentReplies = new Map()
   const identity = { platform: 'weixin', accountId: 'native-reader' }
+  const qqIdentity = { platform: 'qq', accountId: 'native-reader' }
   const attachmentBotId = 'native-read-attachment'
   let attachmentModel = 'local'
+  const projectDir = join(dir, 'course-project')
+  mkdirSync(projectDir)
+  writeFileSync(join(projectDir, 'README.md'), 'project-file-only-marker')
+  mkdirSync(join(projectDir, 'src'))
+  writeFileSync(join(projectDir, 'src', 'example.ts'), '// module\n// 中文搜索标记\n// 单文件标记')
+  const project = await ctx.workspaceRegistry.create(projectDir)
   const attachmentHost = {
     root: ctx.root, get: ctx.get.bind(ctx), on: ctx.on.bind(ctx), agents: ctx.agents, tools: ctx.tools,
+    emit: ctx.emit.bind(ctx), waterfall: ctx.waterfall.bind(ctx),
     workspaceRegistry: ctx.workspaceRegistry,
     sessionController: new Proxy(ctx.sessionController, { get(controller, key) {
       if (key === 'create') return async request => {
@@ -520,19 +580,22 @@ try {
       return typeof value === 'function' ? value.bind(controller) : value
     } }),
   }
-  const reading = startDshBot({ ...settings, id: attachmentBotId, dataDir: attachmentSmoke.dataDir,
+  function nativeChannel(connect) {
+    return { async listen(receive, signal, ready) {
+      connect(receive)
+      ready?.()
+      if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    } }
+  }
+  const reading = startDshBot({ ...settings, id: attachmentBotId, workspaceIds: [project.id], dataDir: attachmentSmoke.dataDir,
     commands: { access: { 'task.stop': 'user' } } },
-    [{ ...identity, ownerUserId: 'alice', allowedUserIds: ['bob'], allowedGroupIds: ['budget-group', 'other-group'] }],
-    attachmentHost, attachmentLifetime.signal, console, { factories: { weixin(_deployment, { files }) {
-      fileIngress = files
-      return { async listen(receive, signal, ready) {
-        receiveAttachmentMessage = receive
-        ready?.()
-        if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
-      } }
-    } } })
+    [identity, qqIdentity].map(channel => ({ ...channel, ownerUserId: 'alice', allowedUserIds: ['bob'], allowedGroupIds: ['budget-group', 'other-group'] })),
+    attachmentHost, attachmentLifetime.signal, console, { factories: {
+      weixin(_deployment, { files }) { fileIngress = files; return nativeChannel(receive => { receiveAttachmentMessage = receive }) },
+      qq() { return nativeChannel(receive => { receiveProjectMessage = receive }) },
+    } })
   try {
-    await waitFor(() => receiveAttachmentMessage)
+    await waitFor(() => receiveAttachmentMessage && receiveProjectMessage)
     const message = { platform: 'weixin', botId: 'native-reader', chatType: 'direct', chatId: 'alice', senderId: 'alice',
       messageId: 'read-text', text: 'native-read-attachment' }
     const upload = (owner, name, bytes, mediaType = 'application/octet-stream') => fileIngress.receive(owner,
@@ -544,6 +607,87 @@ try {
     }
     const file = await upload(message, 'memo.txt', Buffer.from(nativeReadMarker))
     nativeReadFileId = file.id
+    const qqSend = async (messageId, text, incomingFiles) => {
+      let reply
+      await receiveProjectMessage({ message: { ...message, platform: 'qq', messageId, text }, incomingFiles, reply: async value => { reply = value } })
+      return reply
+    }
+    assert.match(await qqSend('list-projects', '/ws list'), /course-project/)
+    assert.match(await qqSend('select-project', '/ws use course-project'), /已切换.*course-project/)
+    const searchReply = await qqSend('search-project', 'native-search-project')
+    assert.match(searchReply, /^src\/$/m)
+    assert.match(searchReply, /src\/example\.ts:2:.*中文搜索标记/)
+    assert.match(searchReply, /src\/example\.ts:3:.*单文件标记/)
+    assert.match(await qqSend('read-project', 'native-read-project'), /project-file-only-marker/)
+    assert.match(await qqSend('conflict-project', '/ws rename ' + workspace.title), /已被使用/)
+    assert.match(await qqSend('rename-project', '/ws rename QQ 联调项目'), /QQ 联调项目/)
+    const renamed = ctx.workspaceRegistry.get(project.id)
+    assert.equal(renamed.title, 'QQ 联调项目')
+    assert.equal(renamed.path, realpathSync(projectDir))
+    const native = await ctx.sessionController.create({ workspaceId: project.id, agentPreset: 'minimal' })
+    const { sessionId } = native
+    const signal = AbortSignal.timeout(10_000)
+    await ctx.sessionController.selectModel({ sessionId, provider: 'local-smoke', model: 'local' })
+    await ctx.sessionController.prompt({ sessionId, requestId: 'desktop-question', mode: 'queue',
+      content: [{ type: 'text', text: 'desktop-question' }] }, signal)
+    assert.equal((await ctx.sessionController.wait({ sessionId, timeoutMs: 9_000 }, signal)).reason, 'idle')
+    await ctx.sessionController.rename({ sessionId, title: '桌面原生会话' })
+    const summary = await qqSend('project-summary', '/ws summary')
+    assert.match(summary, /QQ 联调项目/)
+    assert.match(summary, /project-file-only-marker/)
+    assert.match(summary, /桌面原生会话/)
+    assert.equal(await qqSend('history-alias', '/ws history'), summary)
+    assert.match(await qqSend('go-default', '/ws use ' + workspace.id), /已切换/)
+    assert.match(await qqSend('find-native-project', '/history 桌面原生会话'), /QQ 联调项目/)
+    assert.match(await qqSend('resume-native-project', '/resume ' + sessionId), /已切换会话/)
+    assert.match(await qqSend('current-native-project', '/history current'), new RegExp(sessionId))
+    assert.match(await qqSend('continue-native-project', 'cross-workspace-followup'), /real-host-answer/)
+    const continued = await ctx.sessionController.events({ address: { kind: 'session', sessionId }, maxMessages: 20 }, signal)
+    assert.ok(continued.records.some(({ event }) => event.type === 'user/message'
+      && event.data.content.some(part => part.type === 'text' && part.text === 'cross-workspace-followup')))
+    assert.match(await qqSend('new-after-native-project', '/new'), /新会话/)
+    assert.match(await qqSend('current-after-new', '/ws'), new RegExp('当前工作区：' + workspace.title))
+    assert.match(await qqSend('use-new-name', '/ws use QQ 联调项目'), /已切换/)
+    const notes = join(projectDir, 'notes.txt')
+    writeFileSync(notes, '第一行\r\n旧说明\r\n')
+    async function preview(id) {
+      const reply = await qqSend(id, 'native-edit-project')
+      assert.match(reply, /notes\.txt/)
+      assert.match(reply, /- 旧说明/)
+      assert.match(reply, /\+ 新说明/)
+      assert.match(reply, /确认.*取消/s)
+      assert.equal(readFileSync(notes, 'utf8'), '第一行\r\n旧说明\r\n')
+    }
+    await preview('edit-cancel')
+    assert.match(await qqSend('cancel-edit', '取消'), /取消|回答已提交/)
+    await waitFor(async () => /已完成/.test(await qqSend('status-cancel-' + Date.now(), '/status')))
+    assert.match(await qqSend('result-edit-cancel', '/result'), /已取消修改 notes\.txt/)
+    assert.equal(readFileSync(notes, 'utf8'), '第一行\r\n旧说明\r\n')
+    await preview('edit-stale')
+    writeFileSync(notes, '由桌面编辑\r\n旧说明\r\n')
+    assert.match(await qqSend('confirm-stale', '确认'), /确认|回答已提交/)
+    await waitFor(async () => /已完成/.test(await qqSend('status-stale-' + Date.now(), '/status')))
+    assert.match(await qqSend('result-edit-stale', '/result'), /文件在预览后发生变化/)
+    assert.equal(readFileSync(notes, 'utf8'), '由桌面编辑\r\n旧说明\r\n')
+    writeFileSync(notes, '第一行\r\n旧说明\r\n')
+    await preview('edit-apply')
+    assert.match(await qqSend('confirm-edit', '确认'), /确认|回答已提交/)
+    await waitFor(() => readFileSync(notes, 'utf8') === '第一行\r\n新说明\r\n')
+    const wordReply = await qqSend('read-qq-word', 'native-read-word', [{
+      sourceId: 'part-1', name: '会议纪要.docx', mediaType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      async *open() { yield readFileSync(join(repo, 'tests/fixtures/qq-document.docx')) },
+    }])
+    assert.match(wordReply, /课程验收代号是青竹四七/)
+    assert.doesNotMatch(wordReply, /project-file-only-marker/)
+    const qqPicture = readFileSync(join(repo, 'tests/fixtures/qq-vision.png'))
+    const imageReply = await qqSend('read-qq-image', 'native-read-image', [{
+      sourceId: 'part-1', name: 'sample.png', mediaType: 'image/png', async *open() { yield qqPicture },
+    }])
+    assert.match(imageReply, /已读取图片 560 × 300/)
+    const badImage = await qqSend('invalid-qq-image', 'read damaged image', [{
+      sourceId: 'part-1', name: 'damaged.png', mediaType: 'image/png', async *open() { yield Buffer.from('broken') },
+    }])
+    assert.match(badImage, /图片.*损坏|图片.*格式/)
     const previousCalls = operationCalls
     assert.match(await publish({ ...message, attachments: [file] }), new RegExp(nativeReadMarker))
     assert.equal(operationCalls, previousCalls)
@@ -570,7 +714,7 @@ try {
     assert.match(await publish({ ...asBob, messageId: 'stop-other', text: '/stop ' + firstId.slice(-12) }), /没有找到你/)
     assert.match(await publish({ ...asBob, messageId: 'stop-own', text: '/stop ' + runId.slice(-12) }), /已请求停止任务/)
     releaseGroupAnswer.resolve()
-    assert.match(await first, /程序返回 800。旧版 Word 文件已上传/)
+    assert.match(await first, /程序返回 800。旧版 Word 正文/)
     assert.equal(await second, '上一轮的 800 来自 C++ 的 return。')
     assert.match(await cancelled, /已停止/)
     assert.ok(!requests.some(request => contains(request, '不得进入模型的已取消任务')))
@@ -594,11 +738,11 @@ try {
     attachmentLifetime.abort()
     await reading
   }
-  const attachmentDatabase = resolveBotStorePath(attachmentSmoke.dataDir, attachmentBotId, [identity])
+  const attachmentDatabase = resolveBotStorePath(attachmentSmoke.dataDir, attachmentBotId, [identity, qqIdentity])
   const expiredTasks = new BotStore(attachmentDatabase)
   try {
     const directory = attachmentDatabase + '.attachments'
-    assert.equal(readdirSync(directory).length, 5, '追问不得另存 .cpp 与 .doc 原件')
+    assert.equal(readdirSync(directory).length, 8, '追问不得另存 .cpp 与 .doc 原件')
     const files = new LocalFileStore(directory, expiredTasks, () => Date.now() + 25 * 60 * 60 * 1000)
     assert.equal(existsSync(attachmentSmoke.imagePath), true)
     files.sweep(true)
@@ -608,7 +752,7 @@ try {
     assert.deepEqual(readdirSync(directory), [])
   } finally { expiredTasks.close() }
 
-  console.log('DSH 0.2.2-rc.5 宿主检查通过：原生会话查询和接续、.cpp 与 Word 97 .doc 上传、图片输入、群内共享历史及过期清理正常。')
+  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证工作区读写确认、原生会话接续、C++ 和 Word 原件、图片、群内共享及清理。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1

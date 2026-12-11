@@ -13,17 +13,18 @@ import type { DshGateway } from '../core/ports/backend.js'
 import type { CommandDefinition } from '../core/commands/registry.js'
 import type { CommandContext } from '../core/commands/types.js'
 import type { FileIngress, FileStore } from '../core/ports/files.js'
-import type { FileService } from '../core/services/files.js'
 import { attachmentReadBridge, type DshFileBridge } from '../host/dsh-files.js'
 export type { DshFileBridge } from '../host/dsh-files.js'
 import { HostAccess } from '../host/access.js'
 import { registerAttachmentReader } from '../host/read-attachment.js'
+import { registerWorkspaceTools } from '../host/read-workspace.js'
+import { registerWorkspaceEditor, workspaceEditFileSystem } from '../host/workspace-edit.js'
 import { createCommandRegistry } from '../commands/index.js'
 import { BotStore } from '../storage/bot-store.js'
 import { LocalFileStore } from '../storage/file-store.js'
 import { ManagedDshFiles } from '../host/native-attachments.js'
 import { resolveBotStorePath } from '../storage/location.js'
-import { DshHostGateway, type HostSessionController, type HostWorkspaceRegistry } from '../host/dsh-host-gateway.js'
+import { DshHostGateway, type DshHostIntegration, type HostSessionController, type HostWorkspaceRegistry } from '../host/dsh-host-gateway.js'
 import { HostInteractions, type HostControlContext } from '../host/interactions.js'
 import { createQqClient, QqAdapter } from '../channels/qq/index.js'
 import { qqReplyPolicy } from '../channels/qq/reply.js'
@@ -49,8 +50,11 @@ export function createBot(options: CreateBotOptions) {
   const commands = createCommandRegistry({ ...config.commands, prefixes: config.commandPrefixes, memory: config.memory?.enabled, commands: options.commands })
   const application = new BotApplication({ ...options, config, auth, router, commands, replies: channels })
   const runtime = new BotRuntime(application.handler, {
-    queueKey: message => router.keyFor(commands.parse(message.text).kind === 'command' ? { ...message, replyToMessageId: undefined } : message),
-    bypassQueue: message => application.isControlMessage(message) || application.isAttachmentDiscussion(message) })
+    queueKey: (message, incoming) => router.queueKeyFor(commands.parse(message.text).kind === 'command'
+      ? { ...message, replyToMessageId: undefined } : message, incoming),
+    bypassQueue: (message, incoming) => application.isControlMessage(message, incoming)
+      || (message.chatType === 'group' && application.isAttachmentDiscussion(message, incoming)),
+  })
   return { application, runtime, channels, auth, router, commands,
     async run(signal: AbortSignal): Promise<void> {
       commands.seal()
@@ -99,14 +103,16 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
   let access: HostAccess | undefined
   let disposeReader: (() => void) | undefined
   let nativeFiles: ManagedDshFiles | undefined
+  let disposeWorkspaceTools: (() => void) | undefined
+  let disposeWorkspaceEditor: (() => void) | undefined
   let fileSweep: ReturnType<typeof setInterval> | undefined
   try {
     const toolRegistry = !options.dshFiles && host.tools?.register ? { register: host.tools.register.bind(host.tools) } : undefined
     const localFiles = !options.fileStore && toolRegistry ? new LocalFileStore(`${storePath}.attachments`, store) : undefined
     const fileStore = options.fileStore ?? localFiles
-    let fileService: Pick<FileService, 'open' | 'receive'> | undefined
+    let bot: ReturnType<typeof createBot> | undefined
     if (localFiles) nativeFiles = ManagedDshFiles.create(host, localFiles, {
-      open: (message, file, readSignal) => fileService!.open(message, file, readSignal),
+      open: (message, file, readSignal) => bot!.application.services.files.open(message, file, readSignal),
     })
     const dshFiles = options.dshFiles ?? nativeFiles ?? (toolRegistry && attachmentReadBridge)
     if (localFiles) {
@@ -124,8 +130,8 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       const factory = options.factories?.[deployment.platform]
       const files: FileIngress = { async receive(message, file, content, receiveSignal) {
         if (message.platform !== deployment.platform || message.botId !== deployment.accountId) throw new BotError('CHANNEL_MISMATCH', '附件来源与注册渠道账号不一致。')
-        if (!fileService) throw new BotError('FILE_UNAVAILABLE', 'Bot 文件入口尚未就绪。')
-        return fileService.receive(message, file, content, receiveSignal)
+        if (!bot) throw new BotError('FILE_UNAVAILABLE', 'Bot 文件入口尚未就绪。')
+        return bot.application.services.files.receive(message, file, content, receiveSignal)
       } }
       if (factory) adapter = await factory(deployment, { contexts, files, log, env })
       else if (deployment.platform === 'qq') {
@@ -139,16 +145,25 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       } else throw new BotError('CHANNEL_CONFIG', '启用的渠道尚未提供客户端工厂；微信真实连接须注入所选协议的客户端。')
       bindings.push({ ...deployment, adapter, authorization: { ...deployment, groupSessionMode: deployment.groupSessionMode ?? config.groupSessionMode } })
     }
-    let bot: ReturnType<typeof createBot> | undefined
     interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs,
       task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)
         && bot.auth.canContinue(task.message, task.session)),
       task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
-    const integration: { host: DshBotHost; interactions: HostInteractions; access?: HostAccess } = { host, interactions }
+    const integration: DshHostIntegration = { host, interactions }
     const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles)
     bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore })
-    access = integration.access = new HostAccess(host, store, bot.auth)
-    fileService = bot.application.services.files
+    const workspaceIds = new Set(config.workspaceIds)
+    if (host.tools?.register && bindings.some(binding => binding.platform === 'qq')) workspaceIds.add(config.workspaceId)
+    const editorFs = config.workspaceIds?.some(id => id !== config.workspaceId) && bindings.some(binding => binding.platform === 'qq')
+      ? workspaceEditFileSystem(host) : undefined
+    access = integration.access = new HostAccess(host, store, bot.auth, [...workspaceIds], Boolean(editorFs))
+    if (workspaceIds.size) {
+      if (!host.tools?.register) throw new BotError('WORKSPACE_FILES', '额外工作区需要 DSH 工具注册服务。')
+      const registry = { register: host.tools.register.bind(host.tools) }
+      disposeWorkspaceTools = registerWorkspaceTools(registry, access, host.workspaceRegistry)
+      if (editorFs) disposeWorkspaceEditor = registerWorkspaceEditor(registry, editorFs, host, access, host.workspaceRegistry,
+        interactions, bot.router.currentWorkspace.bind(bot.router))
+    }
     if (toolRegistry) disposeReader = registerAttachmentReader(toolRegistry, access, bot.application.services.files, nativeFiles)
     log.info('Bot 核心已启动，注册渠道数：' + bindings.length + '。')
     await bot.run(lifetime)
@@ -156,6 +171,8 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     local.abort()
     clearInterval(fileSweep)
     disposeReader?.()
+    disposeWorkspaceEditor?.()
+    disposeWorkspaceTools?.()
     access?.close()
     nativeFiles?.close()
     interactions?.close()

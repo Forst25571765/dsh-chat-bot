@@ -40,11 +40,11 @@ export class ChannelRegistry implements ReplyPolicyProvider, ChannelAdapter {
     await entry.adapter.sendFiles(address, files, signal)
   }
 
-  restore(address: ReplyAddress): (text: string) => Promise<void> {
-    return async text => {
+  restore(address: ReplyAddress) {
+    return async (text: string) => {
       const entry = this.entry(address)
       if (!entry || !this.available(address) || !entry.adapter.restore) throw new BotError('REPLY_UNAVAILABLE', '原渠道账号尚未就绪或不支持回复恢复。')
-      await entry.adapter.restore(address)(text)
+      return entry.adapter.restore(address)(text)
     }
   }
 

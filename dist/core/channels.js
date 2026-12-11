@@ -37,7 +37,7 @@ export class ChannelRegistry {
             const entry = this.entry(address);
             if (!entry || !this.available(address) || !entry.adapter.restore)
                 throw new BotError('REPLY_UNAVAILABLE', '原渠道账号尚未就绪或不支持回复恢复。');
-            await entry.adapter.restore(address)(text);
+            return entry.adapter.restore(address)(text);
         };
     }
     async listen() { throw new BotError('CHANNEL_REGISTRY', '请分别监听已注册的渠道实例。'); }

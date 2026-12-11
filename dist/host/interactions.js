@@ -50,7 +50,15 @@ export class HostInteractions {
         const matches = this.store.pendingTasksForSession(agent.id).filter(task => task.turn === boundary.lastTurn);
         return matches.length === 1 ? matches[0] : undefined;
     }
-    capture(request, kind, next) {
+    async confirmWorkspaceEdit(agent, prompt, signal) {
+        const question = { id: 'edit', question: prompt, intent: { kind: 'approval' },
+            options: [{ label: '确认' }, { label: '取消' }] };
+        const answer = await this.capture({ agent, signal, questions: [question] }, 'input', () => {
+            throw new BotError('WORKSPACE_SCOPE', '当前编辑任务已结束。');
+        }, true);
+        return answer.answers[0]?.selected[0] === '确认';
+    }
+    capture(request, kind, next, workspaceEdit = false) {
         const agent = request.agent;
         const task = agent && this.taskFor(agent);
         if (!agent || !task)
@@ -66,9 +74,12 @@ export class HostInteractions {
         }
         if (!this.canAnswer(task))
             return Promise.reject(this.unavailableInput(task));
+        if (workspaceEdit && this.store.interactionsForTask(task.requestId).some(item => item.workspaceEdit)) {
+            throw new BotError('WORKSPACE_EDIT_EXISTS', '本条消息已经发起过修改，请从 QQ 发送新消息再提出下一处修改。');
+        }
         const id = kind + '-' + randomUUID();
         const questions = request.questions;
-        const prompt = (questions ?? []).map(question => `${question.id}：${question.question}`
+        const prompt = workspaceEdit ? questions[0].question : (questions ?? []).map(question => `${question.id}：${question.question}`
             + (question.detail ? `\n${question.detail}` : '')
             + (question.options?.length ? `\n可选：${question.options.map(option => option.label).join(' / ')}` : '')).join('\n\n');
         // 补充问题须完整展示，不能截断后要求用户回答。
@@ -77,6 +88,7 @@ export class HostInteractions {
         }
         const record = {
             id, taskId: task.requestId, turn: task.turn, kind, prompt, questions,
+            ...(workspaceEdit ? { workspaceEdit: true } : {}),
             hostCallId: request.wait?.callId, expiresAt: Date.now() + this.timeoutMs, state: 'pending',
         };
         this.store.saveInteraction(record);

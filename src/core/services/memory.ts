@@ -15,16 +15,16 @@ export class MemoryService {
     if (this.options.config.memory?.enabled === false) throw new BotError('MEMORY_DISABLED', '当前 Bot 未启用长期记忆。')
   }
 
-  private scope(message: ChatMessage, target: MemoryTarget, write = false): string {
+  private scope(message: ChatMessage, target: MemoryTarget, write = false, workspaceId = this.options.router.workspaceFor(message)): string {
     const { auth, config } = this.options
     const actor = auth.authorize(message)
-    const base = [auth.botId, config.workspaceId]
+    const base = [auth.botId, workspaceId]
     if (target === 'personal') {
       if (message.chatType !== 'direct') throw new BotError('MEMORY_SCOPE', '个人记忆只能在本人的私聊中访问。')
       return JSON.stringify([...base, 'personal', message.platform, message.botId, message.senderId])
     }
     if (target === 'chat') {
-      if (message.chatType === 'direct') return this.scope(message, 'personal', write)
+      if (message.chatType === 'direct') return this.scope(message, 'personal', write, workspaceId)
       if (write && !actor.administrator) throw new BotError('MEMORY_SCOPE', '群记忆仅允许配置的维护者修改。')
       return JSON.stringify([...base, 'chat', message.platform, message.botId, message.chatId])
     }
@@ -36,11 +36,11 @@ export class MemoryService {
     return JSON.stringify([...base, 'shared', id])
   }
 
-  private scopes(message: ChatMessage, write = false): string[] {
+  private scopes(message: ChatMessage, write = false, workspaceId?: string): string[] {
     const scopes: string[] = []
-    try { scopes.push(this.scope(message, message.chatType === 'direct' ? 'personal' : 'chat', write)) } catch {}
+    try { scopes.push(this.scope(message, message.chatType === 'direct' ? 'personal' : 'chat', write, workspaceId)) } catch {}
     for (const grant of this.options.config.memory?.grants ?? []) {
-      try { scopes.push(this.scope(message, `shared:${grant.spaceId}`, write)) } catch {}
+      try { scopes.push(this.scope(message, `shared:${grant.spaceId}`, write, workspaceId)) } catch {}
     }
     return [...new Set(scopes)]
   }
@@ -66,11 +66,12 @@ export class MemoryService {
     this.options.store.deleteMemory(id)
   }
 
-  references(message: ChatMessage): readonly ReferenceFact[] {
+  references(message: ChatMessage, workspaceId?: string): readonly ReferenceFact[] {
     if (this.options.config.memory?.enabled === false || !this.options.auth.allowed(message, ['memory.read'])) return []
     const query = message.text.toLowerCase()
     const terms = [...new Set(query.match(/[\p{L}\p{N}]+/gu) ?? [])]
-    const items = this.list(message).map(item => ({ item, score: terms.reduce((score, term) => score + (item.text.toLowerCase().includes(term) ? 2 : 0),
+    const items = this.options.store.memoriesForScopes(this.scopes(message, false, workspaceId))
+      .map(item => ({ item, score: terms.reduce((score, term) => score + (item.text.toLowerCase().includes(term) ? 2 : 0),
       JSON.parse(item.scope)[2] === 'shared' ? 0 : 1) }))
       .filter(value => value.score > 0).sort((a, b) => b.score - a.score || b.item.createdAt - a.item.createdAt)
     let remaining = this.options.config.memory?.maxReferenceBytes ?? 4096

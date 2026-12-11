@@ -7,6 +7,8 @@ export interface ConversationRoute extends Pick<ChatMessage, 'platform' | 'botId
     readonly memberId?: string;
     /** 缺省为管理员操作路线；受限会话使用独立绑定键。 */
     readonly executionMode?: 'restricted';
+    /** 额外工作区的专用会话。Bot 主人可在 QQ 私聊中读取项目文件并确认编辑。 */
+    readonly workspaceReading?: true;
     /** 托管附件在单独的只读会话中按需读取。 */
     readonly attachmentReading?: true;
     /** 只读讨论绑定到最初携带附件的消息。 */
@@ -24,6 +26,8 @@ export interface BackendSession {
     readonly route: ConversationRoute;
     readonly presetId?: string;
     readonly resumedBy?: string;
+    /** 从另一个 Bot 工作区继续时，当前聊天保存会话选择使用的路由键。 */
+    readonly resumeKey?: string;
     /** 原生会话的宿主归属。未登记工作区的原生会话只有会话 ID。 */
     readonly native?: {
         readonly workspaceId?: string;
@@ -129,6 +133,12 @@ export type TaskSnapshot = {
  * 不得盲目重复提交。调用方负责在每次查询、取消和回答前核实授权及归属。
  */
 export interface BackendGateway {
+    /** 只查询部署允许的具体 ID，未登记时返回 undefined。 */
+    workspaceTitle?(id: string): string | undefined;
+    /** 更新宿主登记的显示名称，返回宿主实际保存的名称。 */
+    renameWorkspace?(id: string, title: string, signal: AbortSignal): Promise<string>;
+    /** 只返回本工作区中非机器人会话的近期标题，按最近活动排序。 */
+    workspaceTopics?(id: string, limit: number, signal: AbortSignal): Promise<readonly string[]>;
     /** 省略表示不支持文件，调用方必须明确拒绝附件而非只提交正文。 */
     readonly fileSupport?: BackendFileSupport;
     readonly sessionHistory?: SessionHistoryGateway;

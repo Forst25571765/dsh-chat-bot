@@ -1,6 +1,6 @@
 import { BotError } from '../core/errors.js'
 import { setTimeout as delay } from 'node:timers/promises'
-import { routeKey } from '../core/session-router.js'
+import { botSessionPrefix, routeKey } from '../core/session-router.js'
 import { sessionWorkspaceId } from '../core/ports/backend.js'
 import type { BackendRepository, TaskRecord } from '../core/ports/repositories.js'
 import type {
@@ -30,13 +30,15 @@ export interface HostState {
 
 /** 0.2.2-rc.5 中实际使用的宿主服务切面；不加载另一份宿主或模型 SDK。 */
 export interface HostSessionController {
+  resolveAgent?(sessionId: string): Promise<{ readonly agent: HostAgent } | { readonly error: { readonly code: string } }>
+  list?(request: Record<string, never>, signal: AbortSignal): Promise<{ readonly items: readonly {
+    readonly sessionId: string; readonly updatedAt: number; readonly blank: boolean
+    readonly parentSessionId?: string; readonly origin?: string
+    readonly projections?: { readonly values: Readonly<Record<string, unknown>> }
+  }[] }>
   create(request: { workspaceId: string; sessionId?: string; agentPreset?: string }): Promise<{
     sessionId: string; agentPreset?: string
   }>
-  list?(request: Record<string, never>, signal: AbortSignal): Promise<{
-    items: readonly { readonly sessionId: string; readonly origin?: string }[]
-  }>
-  resolveAgent?(sessionId: string): Promise<{ agent: HostAgent } | { error: unknown }>
   prompt(request: {
     requestId: string; sessionId: string; mode: 'queue';
     content: readonly DshPromptPart[]
@@ -54,9 +56,19 @@ export interface HostSessionController {
 }
 
 export interface HostWorkspaceRegistry {
-  get(workspaceId: string): { readonly sessionIds: readonly string[] } | undefined
+  get(workspaceId: string): { readonly sessionIds: readonly string[]; readonly title?: string; readonly path?: string } | undefined
   list?(): readonly { readonly id: string; readonly title?: string; readonly sessionIds: readonly string[] }[]
   readonly archivedSessionIds?: readonly string[]
+}
+
+export interface HostWorkspaceController {
+  rename(request: { workspaceId: string; title: string }): Promise<{ workspace: { workspaceId: string; title: string } }>
+}
+
+export interface DshHostIntegration {
+  readonly host: HostControlContext
+  readonly interactions: HostInteractions
+  access?: HostAccess
 }
 
 export function object(value: unknown): Record<string, unknown> {
@@ -90,11 +102,47 @@ export class DshHostGateway implements DshGateway {
     private readonly controller: HostSessionController,
     private readonly workspaces: HostWorkspaceRegistry,
     private readonly store: BackendRepository,
-    private readonly integration?: { readonly host: HostControlContext; readonly interactions: HostInteractions; readonly access?: HostAccess },
+    private readonly integration?: DshHostIntegration,
     private readonly files?: DshFileBridge,
   ) {
     const titles = integration?.host.get?.('sessionQuery') as HostTitleReader | undefined
     this.sessionHistory = new DshSessionHistory(controller, workspaces, store, titles)
+  }
+
+  workspaceTitle(id: string): string | undefined {
+    const workspace = this.workspaces.get(id)
+    return workspace && (workspace.title || id)
+  }
+
+  async renameWorkspace(id: string, title: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted()
+    this.assertWorkspace(id)
+    const host = this.integration?.host
+    const controller = (host?.get?.('workspaceController') as HostWorkspaceController | undefined) ?? host?.workspaceController
+    if (!controller) throw new BotError('WORKSPACE_UNAVAILABLE', '当前 DSH 宿主未提供工作区改名功能。')
+    try {
+      const result = await controller.rename({ workspaceId: id, title })
+      return result.workspace.title
+    } catch (error) {
+      if (object(error).code === 'workspace/name-conflict') throw new BotError('WORKSPACE_CONFLICT', '该工作区名称已被使用，请换一个名称。')
+      if (object(error).code === 'workspace/not-found') throw new BotError('WORKSPACE_MISSING', '当前工作区已从 DSH 移除。')
+      throw error
+    }
+  }
+
+  async workspaceTopics(id: string, limit: number, signal: AbortSignal): Promise<readonly string[]> {
+    signal.throwIfAborted()
+    if (!this.controller.list || !this.store.bindingForSession) throw new BotError('WORKSPACE_UNAVAILABLE', '当前宿主无法查询 DSH 会话标题。')
+    if (this.assertWorkspace(id).sessionIds.every(sessionId => sessionId.startsWith(botSessionPrefix))) return []
+    const { items } = await this.controller.list({}, signal)
+    const members = new Set(this.assertWorkspace(id).sessionIds)
+    const recent = items.filter(item => members.has(item.sessionId) && !item.blank && !item.parentSessionId && item.origin !== 'subagent'
+      && !item.sessionId.startsWith(botSessionPrefix) && !this.store.bindingForSession?.(item.sessionId))
+      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, limit)
+    return Promise.all(recent.map(async item => {
+      const title = item.projections?.values.title
+      return typeof title === 'string' && title.trim() ? title : (await this.sessionHistory.title(item.sessionId, signal)) || '未命名会话'
+    }))
   }
 
   get fileSupport() {
@@ -102,12 +150,49 @@ export class DshHostGateway implements DshGateway {
       acceptedMediaTypes: this.files?.acceptedMediaTypes, readOnDemand: this.files?.readOnDemand }
   }
 
-  private assertWorkspace(workspaceId: string, sessionId?: string): void {
+  private assertWorkspace(workspaceId: string, sessionId?: string) {
     const workspace = this.workspaces.get(workspaceId)
     if (!workspace) throw new BotError('WORKSPACE_MISSING', '配置的 DSH 工作区不存在，请管理员检查配置。')
     if (sessionId && !workspace.sessionIds.includes(sessionId)) {
       throw new BotError('SESSION_MISSING', '原会话已不存在或工作区归属发生变化，请在 DSH 中核对会话。')
     }
+    return workspace
+  }
+
+  /** 返回是否从磁盘恢复了 Agent，调用方据此刷新宿主的队列快照。 */
+  private async prepareAccess(session: DshSession, signal: AbortSignal): Promise<boolean> {
+    const integration = this.integration
+    if (!integration?.access) return false
+    const { sessionId } = session
+    const needsResume = !integration.host.agents.get(sessionId)
+    if (needsResume) await this.restoreAgent(session, signal)
+    integration.access.prepare(session)
+    return needsResume
+  }
+
+  private async restoreAgent(session: DshSession, signal: AbortSignal): Promise<void> {
+    const { sessionId } = session
+    if (!this.controller.resolveAgent) throw new BotError('SESSION_RESUME', '当前 DSH 无法恢复已有会话。')
+    const resolved = await abortable(this.controller.resolveAgent(sessionId), signal).catch(error => { throw historyError(error) })
+    signal.throwIfAborted()
+    if ('error' in resolved) {
+      if (resolved.error.code === 'session/agent-busy') throw new BotError('SESSION_BUSY', '原会话正被占用，请稍后重试。')
+      const mapped = historyError(resolved.error)
+      throw mapped instanceof BotError ? mapped : new BotError('SESSION_RESUME', '原会话恢复失败，请在 DSH 中检查该会话。')
+    }
+    if (resolved.agent.id !== sessionId || (this.integration && this.integration.host.agents.get(sessionId) !== resolved.agent)) {
+      throw new BotError('SESSION_RESUME', 'DSH 未恢复指定的原会话。')
+    }
+    this.assertSession(session)
+  }
+
+  private async sessionState(session: DshSession, signal: AbortSignal, forSubmission = false): Promise<HostState> {
+    const getState = () => this.controller.state({ sessionId: session.sessionId }, signal).catch(error => { throw historyError(error) })
+    const state = await getState()
+    // 查询历史或检查空闲状态可以使用磁盘快照，不能把中断的旧回合误唤醒。
+    if (!forSubmission && !state.active && !state.running && !this.integration?.host.agents.get(session.sessionId)) return state
+    if (await this.prepareAccess(session, signal)) return getState()
+    return state
   }
 
   private assertSession(session: DshSession): void {
@@ -122,19 +207,14 @@ export class DshHostGateway implements DshGateway {
     if (session.native && !this.integration?.access) {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前宿主缺少原生会话的工具权限检查。')
     }
-    if (!this.integration?.host.agents.get(session.sessionId)) {
-      if (!this.controller.resolveAgent) throw new BotError('HISTORY_UNAVAILABLE', '当前宿主无法恢复已有会话。')
-      const result = await abortable(this.controller.resolveAgent(session.sessionId), signal).catch(error => { throw historyError(error) })
-      if ('error' in result) throw historyError(result.error)
-    }
+    if (this.integration?.access) await this.prepareAccess(session, signal)
+    else if (!this.integration?.host.agents.get(session.sessionId)) await this.restoreAgent(session, signal)
     signal.throwIfAborted()
-    this.assertSession(session)
-    this.integration?.access?.prepare(session)
   }
 
   async createSession(request: DshCreateSessionRequest, signal: AbortSignal): Promise<DshSession> {
     signal.throwIfAborted()
-    if ((request.route.executionMode === 'restricted' || request.route.attachmentReading) && !this.integration?.access) {
+    if ((request.route.executionMode === 'restricted' || request.route.attachmentReading || request.route.workspaceReading) && !this.integration?.access) {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。')
     }
     this.assertWorkspace(request.route.workspaceId)
@@ -144,7 +224,7 @@ export class DshHostGateway implements DshGateway {
     }), signal)
     this.assertWorkspace(request.route.workspaceId, created.sessionId)
     const session = { sessionId: created.sessionId, route: request.route, presetId: created.agentPreset }
-    this.integration?.access?.prepare(session)
+    await this.prepareAccess(session, signal)
     return session
   }
 
@@ -176,20 +256,14 @@ export class DshHostGateway implements DshGateway {
       || facts.some(fact => !fact.id || !fact.spaceId || typeof fact.text !== 'string')) {
       throw new BotError('REFERENCES_INVALID', '参考资料缺少来源或超过本轮预算。')
     }
-    const key = routeKey(route)
-    const binding = this.store.getBinding(key)
-    const active = this.store.sessionHistory?.selectedSession(key) ?? (binding?.state === 'ready' ? binding.session : undefined)
-    if (!active || active.sessionId !== session.sessionId || active.resumedBy !== session.resumedBy
-      || Boolean(active.native) !== Boolean(session.native) || sessionWorkspaceId(active) !== sessionWorkspaceId(session)) {
-      throw new BotError('ROUTE_MISMATCH', '会话不属于该聊天绑定，已拒绝提交。')
-    }
-    this.assertSession(session)
-    if ((route.executionMode === 'restricted' || route.attachmentReading || session.native) && !this.integration?.access) {
+    if ((route.executionMode === 'restricted' || route.attachmentReading || route.workspaceReading || session.native) && !this.integration?.access) {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', '当前后端尚未提供受限模式，任务未提交。')
     }
+    const key = routeKey(route)
     const existing = this.store.getTask(requestId)
     if (existing) {
-      if (existing.session.sessionId !== session.sessionId || existing.routeKey !== routeKey(route)
+      if (existing.session.sessionId !== session.sessionId || existing.routeKey !== key
+        || sessionWorkspaceId(existing.session) !== sessionWorkspaceId(session)
         || existing.message.senderId !== message.senderId || existing.message.text !== message.text
         || existing.message.messageId !== message.messageId || existing.message.replyToMessageId !== message.replyToMessageId
         || !sameFileRefs(existing.message.attachments, message.attachments)) {
@@ -198,6 +272,15 @@ export class DshHostGateway implements DshGateway {
       // 包括不确定提交在内，都先查询原回合；绝不改用新的请求 ID 重投。
       return this.ref(existing)
     }
+    const binding = this.store.getBinding(key)
+    const selected = this.store.sessionHistory?.selectedSession(session.resumeKey ?? key)
+    const active = session.resumedBy === undefined && !selected ? (binding?.state === 'ready' ? binding.session : undefined) : selected
+    if (!active || active.sessionId !== session.sessionId || active.resumedBy !== session.resumedBy || active.resumeKey !== session.resumeKey
+      || routeKey(active.route) !== key || Boolean(active.native) !== Boolean(session.native)
+      || active.native?.workspaceId !== session.native?.workspaceId) {
+      throw new BotError('ROUTE_MISMATCH', '会话不属于该聊天绑定，已拒绝提交。')
+    }
+    this.assertSession(session)
     if (!sharedDiscussion) {
       for (const pending of this.store.pendingTasksForSession(session.sessionId)) {
         const snapshot = await this.getTask(this.ref(pending), signal)
@@ -206,11 +289,7 @@ export class DshHostGateway implements DshGateway {
         }
       }
     }
-    let state = await this.sessionState(session.sessionId, signal)
-    if (!state.active) {
-      await this.resumeSession(session, signal)
-      state = await this.sessionState(session.sessionId, signal)
-    } else this.integration?.access?.prepare(session)
+    const state = await this.sessionState(session, signal, true)
     if (!sharedDiscussion && (state.running || state.pendingInput.length || hasQueuedWork(state))) {
       throw new BotError('SESSION_BUSY', '当前会话仍有任务运行或等待交互，请先在 DSH 界面处理。')
     }
@@ -304,12 +383,12 @@ export class DshHostGateway implements DshGateway {
     const record = this.record(task)
     if (record.phase === 'finished' && record.outcome) return record.outcome
     if (this.submitting.has(task.runId)) return { task, state: 'queued' }
-    if ((record.session.route.executionMode === 'restricted' || record.session.route.attachmentReading || record.session.native)
+    if ((record.session.route.executionMode === 'restricted' || record.session.route.attachmentReading
+      || record.session.route.workspaceReading || record.session.native)
       && !this.integration?.access) {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', '受限任务缺少执行守卫，已停止恢复。')
     }
-    const state = await this.sessionState(task.sessionId, signal)
-    if (state.active) this.integration?.access?.prepare(record.session)
+    const state = await this.sessionState(record.session, signal)
     const events = await this.eventsAfter(task.sessionId, record.afterSeq, state.cursor, signal)
     let currentTurn: number | undefined
     let ownTurn = record.turn
@@ -394,13 +473,9 @@ export class DshHostGateway implements DshGateway {
 
   async isSessionBusy(session: DshSession, signal: AbortSignal): Promise<boolean> {
     this.assertSession(session)
-    const state = await this.sessionState(session.sessionId, signal)
+    const state = await this.sessionState(session, signal)
     return state.running || hasQueuedWork(state) || !!state.pendingInput.length
       || this.store.pendingTasksForSession(session.sessionId).some(task => !!this.integration?.interactions.pendingFor(task.requestId).length)
-  }
-
-  private sessionState(sessionId: string, signal: AbortSignal): Promise<HostState> {
-    return this.controller.state({ sessionId }, signal).catch(error => { throw historyError(error) })
   }
 
   async cancelTask(task: DshTaskRef, signal: AbortSignal): Promise<void> {

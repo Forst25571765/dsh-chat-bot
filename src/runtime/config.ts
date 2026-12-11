@@ -72,7 +72,7 @@ export function readCoreBotConfig(env: NodeJS.ProcessEnv): BotConfig {
     throw new BotError('CONFIG', '记忆空间授权配置不合法。')
   }
   return {
-    id: env.CHAT_BOT_ID?.trim() || 'default', workspaceId, dataDir,
+    id: env.CHAT_BOT_ID?.trim() || 'default', workspaceId, workspaceIds: ids(value('CHAT_BOT_WORKSPACE_IDS')), dataDir,
     presetId: value('CHAT_BOT_PRESET_ID')?.trim() || undefined,
     groupSessionMode: groupMode(env.CHAT_BOT_GROUP_SESSION_MODE ?? env.QQ_GROUP_SESSION_MODE),
     timeoutMs: duration('CHAT_BOT_TIMEOUT_MS', 120_000, 1000, 600_000),

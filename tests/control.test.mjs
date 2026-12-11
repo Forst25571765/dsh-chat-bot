@@ -258,29 +258,41 @@ test('补充问题完整展示，管理员审批直接通过且不生成手动�
 })
 
 test('交互过期后回答被拒绝', async t => {
-  for (const delayedReply of [false, true]) {
-    await t.test(delayedReply ? '回复延迟至问题过期' : '正常回复', async t => {
-      const context = setup(t, { interactionTimeoutMs: 30 })
+  for (const timing of ['发送前', '发送中', '送达后']) {
+    await t.test(`提问${timing}到期`, async t => {
+      const clock = t.mock.timers
+      clock.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+      const timeoutMs = 30
+      const context = setup(t, { interactionTimeoutMs: timeoutMs })
       const value = message()
       const taskId = requestIdFor(value)
       context.host.onTurn = async (_request, session, signal) => ({ text: JSON.stringify(await context.host.ask(session, signal,
         [{ id: 'name', question: '名称？' }])) })
-      await context.deliver([value], {
-        send: delayedReply ? async () => {
-          await until(() => context.store.interactionsForTask(taskId).some(interaction => interaction.state === 'expired'))
-        } : undefined,
-      })
-      // 回复处理较慢时问题可能已经过期，仍须能读取持久化的原交互 ID。
+
+      if (timing === '发送前') {
+        const signal = new AbortController().signal
+        const prompt = await context.bot.handler(value, signal, { replyAddress: address(value) })
+        // 截止时间已到，但写回交互状态的定时器还没执行。
+        clock.setTime(Date.now() + timeoutMs)
+        assert.equal(await prompt.sending(signal), false)
+      } else {
+        const replies = await context.deliver([value], {
+          send: timing === '发送中' ? () => clock.tick(timeoutMs) : undefined,
+        })
+        assert.match(replies[0].text, /\/input /)
+        if (timing === '送达后') clock.tick(timeoutMs)
+      }
+
       const [interaction] = context.store.interactionsForTask(taskId)
       assert.ok(interaction, '应已生成并保存补充问题')
-      if (delayedReply) assert.equal(interaction.state, 'expired')
-      await until(() => context.store.getInteraction(interaction.id)?.state === 'expired')
-      await context.host.sessions.values().next().value.done
-      assert.equal(context.bridge.pendingFor(taskId).length, 0)
+      assert.equal(context.store.getOutbox(`${taskId}:interaction:${interaction.id}`).state, timing === '发送前' ? 'expired' : 'sent')
       const reply = await context.deliver([message({ messageId: 'late', text: `/input ${interaction.id} Alice` })])
       assert.match(reply[0].text, /失效|过期|完成/)
+      clock.tick(0)
+      await context.host.sessions.values().next().value.done
       assert.deepEqual(context.host.answers, [])
       assert.equal(context.store.getInteraction(interaction.id).state, 'expired')
+      assert.equal(context.bridge.pendingFor(taskId).length, 0)
     })
   }
 })

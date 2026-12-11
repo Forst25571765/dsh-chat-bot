@@ -4,7 +4,7 @@ import type { ChatMessage } from '../contracts.js'
 import { BotError } from '../errors.js'
 import type { BackendSession, HistoryMessage, HostHistorySession } from '../ports/backend.js'
 import type { SessionBinding } from '../ports/repositories.js'
-import { routeKey } from '../session-router.js'
+import { botSessionPrefix, routeKey } from '../session-router.js'
 import type { ServiceDependencies } from './context.js'
 import { assertSessionIdle } from './session.js'
 
@@ -223,16 +223,20 @@ export class HistoryService {
     const route = router.routeFor(message)
     const key = routeKey(route)
     const original = target?.binding
-    if (!target || (original ? original.key !== key || original.session.route.attachmentReading
+    if (!target || (original ? !router.workspaceAllowed(message, original.session.route.workspaceId)
+      || original.key !== routeKey(router.routeForWorkspace(message, original.session.route.workspaceId)) || original.session.route.attachmentReading
       || this.repository.sessionOwner(original) !== message.senderId
-      : scope !== 'all' || !target.canResume || id.startsWith('bot-session-'))) {
+      : scope !== 'all' || !target.canResume || id.startsWith(botSessionPrefix))) {
       throw new BotError('HISTORY_MISSING', '该会话不在当前私聊可继续的范围内。')
     }
     if (!gateway.resumeSession) throw new BotError('HISTORY_UNAVAILABLE', '当前后端未接入 DSH 会话恢复。')
-    const selected: BackendSession = original ? { ...original.session, resumedBy: message.senderId }
+    const selected: BackendSession = original ? { ...original.session, resumedBy: message.senderId,
+      ...(original.key === key ? {} : { resumeKey: key }) }
       : { sessionId: id, route, resumedBy: message.senderId, native: { workspaceId: target.workspaceId } }
     await router.resume(message, requestId, signal, async current => {
-      if (store.hasPendingReplies(key)) throw new BotError('SESSION_BUSY', '当前私聊还有待发回复，请稍后切换。')
+      if (store.hasPendingReplies(key) || (current && store.hasPendingReplies(routeKey(current.route)))) {
+        throw new BotError('SESSION_BUSY', '当前私聊还有待发回复，请稍后切换。')
+      }
       if (current && current.sessionId !== id) await assertSessionIdle(this.options, current, signal, true)
       await assertSessionIdle(this.options, selected, signal)
       auth.requireResumeAccess(message, selected)

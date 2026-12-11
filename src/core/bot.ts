@@ -13,7 +13,7 @@ export class BotRuntime {
 
   async listen(channel: ChannelAdapter, signal: AbortSignal, source?: ChannelIdentity, ready = this.options.ready): Promise<void> {
     if (signal.aborted) return
-    await channel.listen(async ({ message, reply, replyAddress }) => {
+    await channel.listen(async ({ message, reply, replyAddress, incomingFiles, incomingFilesFromQuote }) => {
       if (source && (source.platform !== message.platform || source.accountId !== message.botId)) {
         throw new BotError('CHANNEL_MISMATCH', '消息来源与注册渠道账号不一致。')
       }
@@ -25,11 +25,12 @@ export class BotRuntime {
       if (this.active.has(key) || this.recent.has(key)) return
       this.active.add(key)
       try {
-        const queueKey = this.options.queueKey?.(message)
+        const hasIncomingFiles = Boolean(incomingFiles?.length)
+        const queueKey = this.options.queueKey?.(message, hasIncomingFiles)
         const routeBusy = queueKey !== undefined && this.queue.has(queueKey)
         const handleDelivery = async () => {
           if (signal.aborted) return
-          const result = await this.handler(message, signal, { replyAddress, routeBusy, source })
+          const result = await this.handler(message, signal, { replyAddress, routeBusy, source, incomingFiles, incomingFilesFromQuote })
           const text = typeof result === 'string' ? result : result?.text
           if (signal.aborted || (!text?.trim() && !(typeof result === 'object' && result?.files?.length))) return
           const tracked = typeof result === 'object' ? result : undefined
@@ -44,15 +45,15 @@ export class BotRuntime {
             }
             const files = tracked?.files?.length ? await tracked.fileTransfers!(signal) : []
             const send = tracked?.replyAddress && channel.restore ? channel.restore(tracked.replyAddress) : reply
-            if (text?.trim()) await send(text)
+            const receipt = text?.trim() ? await send(text) : undefined
             if (files.length) await channel.sendFiles!(tracked!.replyAddress!, files, signal)
-            await tracked?.sent()
+            await tracked?.sent(receipt)
           } catch (error) {
             await tracked?.uncertain()
             throw error
           }
         }
-        if (queueKey !== undefined && !this.options.bypassQueue?.(message)) await this.queue.run(queueKey, handleDelivery)
+        if (queueKey !== undefined && !this.options.bypassQueue?.(message, hasIncomingFiles)) await this.queue.run(queueKey, handleDelivery)
         else await handleDelivery()
       } finally {
         // 发送超时也可能已经送达，重投同一事件时避免再次回信。

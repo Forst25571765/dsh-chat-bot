@@ -2,8 +2,10 @@ import type { ChatMessage, ChannelAccessPolicy } from './contracts.js';
 import type { BackendGateway, ConversationRoute, BackendSession } from './ports/backend.js';
 import type { BotRepository, SessionRepository } from './ports/repositories.js';
 export type GroupSessionMode = 'shared' | 'per-user';
+export declare const botSessionPrefix = "bot-session-";
 export interface SessionPolicy {
     readonly workspaceId: string;
+    readonly workspaceIds?: readonly string[];
     readonly presetId?: string;
     readonly groupSessionMode: GroupSessionMode;
     readonly channels?: readonly ChannelAccessPolicy[];
@@ -19,12 +21,25 @@ export declare class SessionRouter {
     private readonly gateway;
     private readonly creationQueue;
     private modeFor?;
-    constructor(policy: SessionPolicy, store: SessionRepository & Partial<Pick<BotRepository, 'getEvent' | 'sessionHistory'>>, gateway: Pick<BackendGateway, 'createSession' | 'fileSupport'>);
+    private canSelectWorkspace?;
+    constructor(policy: SessionPolicy, store: SessionRepository & Partial<Pick<BotRepository, 'sessionHistory'>>, gateway: Pick<BackendGateway, 'createSession' | 'fileSupport' | 'workspaceTitle'>);
     setModeResolver(resolve: (message: ChatMessage) => 'restricted' | 'operator'): void;
+    setWorkspaceAccessResolver(resolve: (message: ChatMessage) => boolean): void;
+    private selectionKey;
+    currentWorkspace(message: ChatMessage): string;
+    workspaceFor(message: ChatMessage): string;
+    workspaceAllowed(message: ChatMessage, workspaceId: string): boolean;
+    availableWorkspaces(): {
+        id: string;
+        title: string;
+    }[];
+    selectWorkspace(message: ChatMessage, name: string): string;
+    queueKeyFor(message: ChatMessage, hasIncomingFiles?: boolean): string;
     routeFor(message: ChatMessage): ConversationRoute;
     quotedEvent(message: ChatMessage): import("./ports/repositories.js").EventRecord | undefined;
     private discussionRoute;
     private routeForScope;
+    routeForWorkspace(message: ChatMessage, workspaceId: string, attachmentReading?: boolean): ConversationRoute;
     keyFor(message: ChatMessage): string;
     currentSession(key: string): BackendSession | undefined;
     taskKeysFor(message: ChatMessage): readonly string[];

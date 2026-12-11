@@ -13,5 +13,5 @@ export declare class MemoryService {
     list(message: ChatMessage): MemoryItem[];
     remember(message: ChatMessage, requestId: string, text: string, target?: MemoryTarget): MemoryItem;
     forget(message: ChatMessage, id: string): void;
-    references(message: ChatMessage): readonly ReferenceFact[];
+    references(message: ChatMessage, workspaceId?: string): readonly ReferenceFact[];
 }

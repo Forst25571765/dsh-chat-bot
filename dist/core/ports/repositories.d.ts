@@ -53,6 +53,8 @@ export interface InteractionRecord {
     readonly expiresAt: number;
     readonly state: 'pending' | 'answered' | 'expired' | 'cancelled' | 'lost';
     readonly questions?: readonly InputQuestion[];
+    /** 由工作区编辑工具创建的确认，允许在原私聊用“确认”或“取消”回答。 */
+    readonly workspaceEdit?: true;
     readonly responseRequestId?: string;
     readonly hostCallId?: string;
 }
@@ -76,15 +78,19 @@ export interface OutboxRecord {
     readonly address?: ReplyAddress;
     readonly text: string;
     readonly files?: readonly FileRef[];
-    readonly kind: 'result' | 'interaction' | 'notice' | 'command';
+    readonly kind: 'result' | 'interaction' | 'notice' | 'command' | 'detail' | 'page';
+    readonly detail?: string;
+    /** 兼容已送达的旧分页消息，引用时转为读取原任务的详细摘要。 */
+    readonly nextOffset?: number;
     readonly permissions?: readonly string[];
     readonly historyScope?: 'all' | 'own_bot';
     readonly state: 'ready' | 'sending' | 'sent' | 'unknown' | 'expired' | 'blocked';
 }
 export interface EventRecord {
     readonly id: string;
+    readonly workspaceId?: string;
     readonly message: ChatMessage;
-    readonly kind: 'task' | 'command';
+    readonly kind: 'task' | 'command' | 'expand';
     readonly commandId?: string;
     readonly args?: string;
     readonly inputText?: string;
@@ -121,11 +127,16 @@ export interface BotRepository {
     bindingForSession(sessionId: string): SessionBinding | undefined;
     saveBinding(binding: SessionBinding): void;
     resetBinding(key: string, requestId: string): void;
+    getWorkspaceSelection?(key: string): string | undefined;
+    setWorkspaceSelection?(key: string, workspaceId: string, clearSessions?: readonly string[]): void;
     bindingHistory(key: string): SessionBinding[];
     getTask(id: string): TaskRecord | undefined;
     saveTask(task: TaskRecord): void;
     pendingTasksForSession(sessionId: string): TaskRecord[];
-    tasksForRoute(key: string): TaskRecord[];
+    tasksForRoute(key: string, recent?: {
+        senderId: string;
+        limit: number;
+    }): TaskRecord[];
     attachmentTasksFor?(message: ChatMessage): TaskRecord[];
     recoverableTasks(): TaskRecord[];
     getInteraction(id: string): InteractionRecord | undefined;
@@ -155,10 +166,10 @@ export interface BotRepository {
     close(): void;
 }
 export type ReplyContextRepository = Pick<BotRepository, 'putReplyContext' | 'getReplyContext'>;
-export type SessionRepository = Pick<BotRepository, 'getBinding' | 'saveBinding' | 'resetBinding' | 'bindingHistory'>;
+export type SessionRepository = Pick<BotRepository, 'getBinding' | 'saveBinding' | 'resetBinding' | 'bindingHistory' | 'getWorkspaceSelection' | 'setWorkspaceSelection'> & Partial<Pick<BotRepository, 'getEvent'>>;
 export type TaskRepository = Pick<BotRepository, 'getTask' | 'saveTask' | 'pendingTasksForSession' | 'tasksForRoute' | 'recoverableTasks'>;
 export type MemoryRepository = Pick<BotRepository, 'getMemory' | 'memoriesForScopes' | 'putMemory' | 'deleteMemory'>;
 export type CommandRepository = Pick<BotRepository, 'getCommand' | 'saveCommand' | 'interruptedCommands' | 'getEvent' | 'admitEvent'>;
 export type OutboxRepository = Pick<BotRepository, 'enqueueOutbox' | 'getOutbox' | 'outboxWithState' | 'hasPendingReplies' | 'setOutboxState' | 'claimOutbox'>;
-export type BackendRepository = Pick<BotRepository, 'getBinding' | 'getTask' | 'saveTask' | 'pendingTasksForSession'> & Partial<Pick<BotRepository, 'saveBinding' | 'sessionHistory'>>;
+export type BackendRepository = Pick<BotRepository, 'getBinding' | 'getTask' | 'saveTask' | 'pendingTasksForSession'> & Partial<Pick<BotRepository, 'saveBinding' | 'sessionHistory' | 'bindingForSession'>>;
 export type InteractionRepository = Pick<BotRepository, 'getTask' | 'saveTask' | 'pendingTasksForSession' | 'getInteraction' | 'saveInteraction' | 'interactionsForTask'>;

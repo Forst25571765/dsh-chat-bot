@@ -80,9 +80,8 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
     const modelArgs = { agent: session.agent, signal }
     await assert.rejects(reader.execute({ fileId: other.id }, modelArgs), /当前任务已获授权/)
     const contents = []
-    for (const [file, page] of [[pdf, 2], [text, 1], [cpp, 1]]) contents.push(await reader.execute({ fileId: file.id, page }, modelArgs))
-    await assert.rejects(reader.execute({ fileId: binary.id }, modelArgs), /只能读取 UTF-8 文本和有文字层的 PDF/)
-    await assert.rejects(reader.execute({ fileId: word.id }, modelArgs), /只能读取 UTF-8 文本和有文字层的 PDF/)
+    for (const [file, page] of [[pdf, 2], [text, 1], [cpp, 1], [word, 1]]) contents.push(await reader.execute({ fileId: file.id, page }, modelArgs))
+    await assert.rejects(reader.execute({ fileId: binary.id }, modelArgs), /无法从此附件提取文字/)
     return { text: contents.join('\n') }
   }
 
@@ -100,6 +99,7 @@ test('默认 Bot 接收原件，DSH 在独立只读会话按需读取并按实�
   assert.ok(attachmentReply, '未收到附件消息 read 的回复')
   assert.match(attachmentReply.text, /第 2 \/ 2 页[\s\S]*The budget is 800 yuan\.[\s\S]*附件文字可以读取/)
   assert.ok(attachmentReply.text.includes(cppSource))
+  assert.match(attachmentReply.text, /Word 正文[\s\S]*Budget: 800 yuan/)
 
   await channel.publish({ messageId: 'retrieve', text: `/result ${attachmentRequest.requestId.slice(-12)}` })
   const retrievedReply = channel.sent.find(reply => reply.messageId === 'retrieve')

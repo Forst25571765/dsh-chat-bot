@@ -2,6 +2,8 @@ import { BotError } from '../core/errors.js';
 import { attachmentReadTool } from './dsh-files.js';
 import { object } from './dsh-host-gateway.js';
 import { botRequestId } from './session-history.js';
+import { workspaceToolNames } from './read-workspace.js';
+import { workspaceEditTool } from './workspace-edit.js';
 const readonlyTools = ['web_search', 'web_fetch'];
 const installed = new WeakMap();
 /** 固定版本 DSH 的作用域限制和最终执行守卫；不依靠模型识别用户角色。 */
@@ -9,14 +11,18 @@ export class HostAccess {
     host;
     store;
     auth;
+    workspaceIds;
+    workspaceEditing;
     closed = false;
     dispose;
     stopTracking;
     nativeTurns = new WeakMap();
-    constructor(host, store, auth) {
+    constructor(host, store, auth, workspaceIds = [], workspaceEditing = false) {
         this.host = host;
         this.store = store;
         this.auth = auth;
+        this.workspaceIds = workspaceIds;
+        this.workspaceEditing = workspaceEditing;
         if (!host.tools?.guard)
             throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少全局工具执行守卫，Bot 未启动。');
         this.dispose = host.tools.guard(execution => {
@@ -43,7 +49,8 @@ export class HostAccess {
         if (!agent || !tools || typeof tools.restrict !== 'function' || typeof tools.guard !== 'function' || typeof tools.get !== 'function') {
             throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少当前版本所需的工具隔离接口，已拒绝提交。');
         }
-        const mode = session.native ? 'native' : session.route.attachmentReading ? 'attachment' : session.route.executionMode ?? 'operator';
+        const mode = session.native ? 'native' : session.route.attachmentReading ? 'attachment'
+            : session.route.workspaceReading ? 'workspace' : session.route.executionMode ?? 'operator';
         const previous = installed.get(agent);
         if (previous) {
             if (previous.mode !== mode)
@@ -53,6 +60,8 @@ export class HostAccess {
         }
         if (mode === 'attachment')
             tools.restrict({ allow: [attachmentReadTool] });
+        if (mode === 'workspace')
+            tools.restrict({ allow: this.workspaceEditable(session.route) ? [...workspaceToolNames, workspaceEditTool] : workspaceToolNames });
         if (mode === 'restricted')
             tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) });
         const binding = { owner: this, mode };
@@ -64,6 +73,48 @@ export class HostAccess {
     }
     isAttachmentSession(agent) {
         return this.store.bindingForSession(agent.id)?.session.route.attachmentReading === true;
+    }
+    isWorkspaceSession(agent) {
+        return this.workspaceReadable(this.ownerBinding(agent)?.session.route);
+    }
+    isWorkspaceEditSession(agent) {
+        return this.workspaceEditable(this.ownerBinding(agent)?.session.route);
+    }
+    ownerBinding(agent) {
+        const binding = this.store.bindingForSession(agent.id);
+        if (!binding)
+            return;
+        const owner = binding.ownerId ?? this.store.sessionHistory?.sessionOwner(binding);
+        if (owner && this.auth.policy(binding.session.route)?.ownerUserId === owner)
+            return binding;
+    }
+    workspaceEditable(route) {
+        if (!this.workspaceEditing || !route?.workspaceReading || route.attachmentReading || !this.workspaceReadable(route))
+            return false;
+        const cap = this.auth.policy(route)?.permissions;
+        return !cap || ['workspace.edit', 'interaction.answer', 'task.read'].every(permission => cap.includes(permission));
+    }
+    workspaceEditTask(agent) {
+        const task = this.workspaceTask(agent);
+        if (!this.workspaceEditable(task.session.route))
+            throw new BotError('WORKSPACE_EDIT_DENIED', '当前会话没有私聊工作区修改权限。');
+        this.auth.require(task.message, 'workspace.edit');
+        return task;
+    }
+    workspaceReadable(route) {
+        if (!route || route.attachmentReading || route.platform !== 'qq'
+            || route.chatType !== 'direct' || route.executionMode === 'restricted' || !this.workspaceIds.includes(route.workspaceId))
+            return false;
+        const policy = this.auth.policy(route);
+        return Boolean(policy && policy.enabled !== false && (!policy.permissions || policy.permissions.includes('workspace.select')));
+    }
+    workspaceTask(agent) {
+        const task = agent && this.currentTask(agent);
+        if (!task || task.cancelRequested || task.session.native || !this.workspaceReadable(task.session.route)) {
+            throw new BotError('WORKSPACE_SCOPE', '只能由 Bot 主人在 QQ 私聊中读取本次任务获准的工作区。');
+        }
+        this.auth.require(task.message, 'workspace.select');
+        return task;
     }
     attachment(agent, fileId) {
         const task = agent && this.currentTask(agent);
@@ -108,10 +159,21 @@ export class HostAccess {
         try {
             const task = this.currentTask(agent);
             if (task.session.route.attachmentReading) {
-                return execution.name === attachmentReadTool ? undefined : '附件阅读会话只允许读取本次附件，不能执行其他工具。';
+                return execution.name === attachmentReadTool ? undefined : '附件只读会话不能执行此操作。';
+            }
+            if (execution.name === workspaceEditTool) {
+                this.workspaceEditTask(agent);
+                return;
+            }
+            if (workspaceToolNames.includes(execution.name)) {
+                this.workspaceTask(agent);
+                return;
             }
             if (execution.name === attachmentReadTool)
                 return '只能在附件阅读会话中读取本次附件。';
+            if (task.session.route.workspaceReading && !task.session.native) {
+                return '此工作区会话只允许使用获准的工作区工具。';
+            }
             if (task.session.route.executionMode === 'restricted' && !readonlyTools.includes(execution.name)) {
                 return '普通用户仅可问答、阅读授权附件和搜索公开网页，不能执行电脑操作。';
             }

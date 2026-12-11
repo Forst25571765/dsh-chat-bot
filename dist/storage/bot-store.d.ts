@@ -22,7 +22,10 @@ export declare class BotStore implements BotRepository {
     getTask(requestId: string): TaskRecord | undefined;
     saveTask(record: TaskRecord): void;
     pendingTasksForSession(sessionId: string): TaskRecord[];
-    tasksForRoute(key: string): TaskRecord[];
+    tasksForRoute(key: string, recent?: {
+        senderId: string;
+        limit: number;
+    }): TaskRecord[];
     attachmentTasksFor(message: ChatMessage): TaskRecord[];
     recoverableTasks(): TaskRecord[];
     attachmentUses(fileId?: string): ReadonlyMap<string, AttachmentUse>;
@@ -39,6 +42,8 @@ export declare class BotStore implements BotRepository {
     hasPendingReplies(key: string): boolean;
     setOutboxState(id: string, state: OutboxRecord['state']): void;
     claimOutbox(id: string): boolean;
+    getWorkspaceSelection(key: string): string | undefined;
+    setWorkspaceSelection(key: string, workspaceId: string, clearSessions?: readonly string[]): void;
     getEvent(id: string): EventRecord | undefined;
     admitEvent(value: EventRecord): EventRecord;
     getMemory(id: string): MemoryItem | undefined;

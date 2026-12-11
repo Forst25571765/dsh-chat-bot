@@ -1,22 +1,32 @@
 import { sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import { BotError } from '../core/errors.js';
 import { attachmentReadTool } from './dsh-files.js';
 import { object } from './dsh-host-gateway.js';
-const charactersPerRead = 4000;
-function textWindow(text, offset) {
-    let position = 0;
-    let excerpt = '';
-    for (const character of text) {
-        if (position >= offset + charactersPerRead)
-            return `${excerpt}\n\n本次已达到返回长度上限，可继续读取 offset=${position}。`;
-        if (position >= offset)
-            excerpt += character;
-        position++;
+import { textWindow } from './attachment-text.js';
+async function wordWindow(bytes, offset, signal) {
+    signal.throwIfAborted();
+    const timeout = AbortSignal.timeout(15_000);
+    const worker = new Worker(new URL('./word-worker.js', import.meta.url), {
+        workerData: { bytes, offset }, resourceLimits: { maxOldGenerationSizeMb: 96 },
+    });
+    try {
+        const [result] = await once(worker, 'message', { signal: AbortSignal.any([signal, timeout]) });
+        if (typeof result.text !== 'string')
+            throw new BotError(result.code, result.message);
+        return result.text;
     }
-    if (position <= offset && offset > 0)
-        throw new BotError('FILE_OFFSET', '读取位置已超过正文。');
-    return excerpt;
+    catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof BotError)
+            throw error;
+        throw new BotError('FILE_WORD', 'Word 解析未能完成，请检查文件或分成较小的文档。');
+    }
+    finally {
+        await worker.terminate();
+    }
 }
 async function pdfPage(bytes, pageNumber, signal) {
     const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -54,27 +64,66 @@ async function pdfPage(bytes, pageNumber, signal) {
         await close().catch(() => undefined);
     }
 }
-function plainText(bytes, page) {
+function plainText(bytes, file, page) {
+    const invalid = () => new BotError('FILE_INPUT_UNAVAILABLE', 'DSH 无法从此附件提取文字，请检查文件内容或格式。');
+    const textFile = /\.(txt|md|markdown)$/iu.test(file.name) || file.mediaType.startsWith('text/');
+    let encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
     let text;
     try {
-        text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
     }
     catch {
-        throw new BotError('FILE_INPUT_UNAVAILABLE', '当前附件工具只能读取 UTF-8 文本和有文字层的 PDF。');
+        if (!textFile || encoding !== 'utf-8')
+            throw invalid();
+        encoding = 'gb18030';
+        try {
+            text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+        }
+        catch {
+            throw invalid();
+        }
     }
-    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text)) {
-        throw new BotError('FILE_INPUT_UNAVAILABLE', '当前附件工具只能读取 UTF-8 文本和有文字层的 PDF。');
-    }
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text))
+        throw invalid();
     if (page !== 1)
         throw new BotError('FILE_PAGE', '文本附件没有页码，请使用 offset 继续读取。');
     if (!text.trim())
         throw new BotError('FILE_NO_TEXT', '附件没有可读取的文字。');
-    return { text, title: 'UTF-8 文本' };
+    return { text, title: encoding.toUpperCase() + ' 文本' };
+}
+async function documentWindow(bytes, file, page, offset, signal, native) {
+    const word = /\.docx?$/iu.test(file.name) || ['application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(file.mediaType);
+    const ole = bytes.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'));
+    const zip = bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 3, 4]));
+    const pdf = bytes.subarray(0, 1024).includes('%PDF-');
+    if (ole || (zip && (word || bytes.includes('word/document.xml'))) || (word && !pdf)) {
+        if (page !== 1)
+            throw new BotError('FILE_PAGE', 'Word 正文请用 offset 继续读取。');
+        return { title: 'Word 正文', text: await wordWindow(bytes, offset, signal) };
+    }
+    if (pdf || file.mediaType === 'application/pdf') {
+        const content = await pdfPage(bytes, page, signal);
+        return { title: content.title, text: textWindow(content.text, offset) };
+    }
+    if (native && page === 1 && !bytes.includes(0)) {
+        try {
+            const text = await native.readText(file.id, signal);
+            if (text.trim() && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffd]/u.test(text)) {
+                return { title: 'DSH 文本读取', text: textWindow(text, offset) };
+            }
+        }
+        catch (error) {
+            if (!(error instanceof BotError) || error.code !== 'FILE_INPUT_UNAVAILABLE')
+                throw error;
+        }
+    }
+    const content = plainText(bytes, file, page);
+    return { title: content.title, text: textWindow(content.text, offset) };
 }
 export function registerAttachmentReader(tools, access, files, native) {
     return tools.register({
         name: attachmentReadTool,
-        description: '只读当前任务的一个授权附件。使用附件清单里的 fileId。PDF 可指定页码，长内容按返回的 offset 继续读。',
+        description: '读取当前任务清单中授权附件的文字，如源代码、Word 正文和有文字层的 PDF。PDF 可指定页码，长正文按返回的 offset 继续读。',
         parameters: { type: 'object', properties: { fileId: { type: 'string' }, page: { type: 'integer', minimum: 1 },
                 offset: { type: 'integer', minimum: 0 } }, required: ['fileId'], additionalProperties: false },
         output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
@@ -97,25 +146,12 @@ export function registerAttachmentReader(tools, access, files, native) {
                 throw new BotError('FILE_READ_FAILED', '附件读取失败，请重新上传。');
             }
             const bytes = Buffer.concat(chunks);
-            const pdf = bytes.subarray(0, 1024).includes('%PDF-') || file.mediaType === 'application/pdf';
-            let content;
-            if (pdf)
-                content = await pdfPage(bytes, page, signal);
-            else if (native) {
-                if (page !== 1)
-                    throw new BotError('FILE_PAGE', '文本附件没有页码，请使用 offset 继续读取。');
-                const text = await native.readText(fileId, signal);
-                if (!text.trim())
-                    throw new BotError('FILE_NO_TEXT', '附件没有可读取的文字。');
-                content = { text, title: 'DSH 文本读取' };
-            }
-            else
-                content = plainText(bytes, page);
+            const content = await documentWindow(bytes, file, page, offset, signal, native);
             signal.throwIfAborted();
             if (access.attachment(agent, fileId).task.requestId !== task.requestId) {
                 throw new BotError('FILE_ACCESS_DENIED', '附件任务已变化，无法返回内容。');
             }
-            return `附件 ${JSON.stringify(file.name)}（${content.title}）\n${textWindow(content.text, offset)}`;
+            return `附件 ${JSON.stringify(file.name)}（${content.title}）\n${content.text}`;
         },
     }, { when: ({ agent }) => access.isAttachmentSession(agent) });
 }

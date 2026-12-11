@@ -1,4 +1,4 @@
-import type { ChatMessage, TrackedReply } from '../contracts.js'
+import type { ChatMessage, ReplyContent, ReplyFormatContext, TrackedReply } from '../contracts.js'
 import type { TaskOutcome } from '../ports/backend.js'
 import type { OutboxRecord, TaskRecord } from '../ports/repositories.js'
 import type { ServiceDependencies } from './context.js'
@@ -9,10 +9,12 @@ import { errorLabel } from '../ports/logging.js'
 import type { CommandRegistry } from '../commands/registry.js'
 import type { AuthorizationService } from '../authorization.js'
 import { inputUnavailableText } from './interaction.js'
+import { AnswerDetails } from './answer-details.js'
 
 export class DeliveryService {
+  readonly details: AnswerDetails
   constructor(private readonly options: ServiceDependencies, private readonly files: FileService,
-    private readonly commands: Pick<CommandRegistry, 'get'>) {}
+    private readonly commands: Pick<CommandRegistry, 'get'>) { this.details = new AnswerDetails(options) }
 
   private authorizationFor(item: OutboxRecord): AuthorizationService {
     const { auth, store } = this.options
@@ -26,11 +28,29 @@ export class DeliveryService {
   }
 
   private filesFor(item: OutboxRecord, auth = this.authorizationFor(item)): FileService {
-    return item.kind === 'command' ? new FileService(this.options.config, auth, this.options.fileStore) : this.files
+    return item.kind === 'command' ? new FileService(this.options.config, auth, this.options.fileStore, this.options.router) : this.files
   }
 
-  format(text: string, sessionId: string, message: ChatMessage): string {
-    return this.options.replies.policy(message).format(text, sessionId)
+  private fileWorkspace(item: OutboxRecord): string | undefined {
+    return item.taskId ? this.options.store.getTask(item.taskId)?.fileScope?.workspaceId : undefined
+  }
+
+  format(text: string, sessionId: string, message: ChatMessage, kind: ReplyFormatContext['kind'] = 'command'): string {
+    return this.options.replies.policy(message).format(text, sessionId, { kind, chatType: message.chatType })
+  }
+
+  formatResult(task: TaskRecord, outcome: Exclude<TaskOutcome, { state: 'waiting' }>): ReplyContent {
+    const answer = outcome.state === 'completed' ? this.details.reader(task.message)?.read(outcome.text, task.message.text, task.session.sessionId) : undefined
+    let text = outcome.state === 'completed' ? answer?.text ?? outcome.text : outcome.state === 'cancelled'
+      ? '该任务已停止。' : outcome.error.message
+    if (task.inputUnavailable && outcome.state !== 'cancelled') text = `${inputUnavailableText}\n\n${text}`
+    const currentKey = task.session.resumeKey ?? task.routeKey
+    const active = this.options.router.currentSession(currentKey)
+    if (active ? active.sessionId !== task.session.sessionId : this.options.store.getBinding(currentKey)?.state === 'reset') {
+      text = `任务 ${taskLabel(task)}（原会话）的结果：\n` + text
+    }
+    return answer ? { text, detail: answer.detail }
+      : { text: this.format(text, task.session.sessionId, task.message, outcome.state === 'completed' ? 'answer' : 'notice') }
   }
 
   enqueue(task: TaskRecord, outcome: TaskOutcome): OutboxRecord[] {
@@ -45,7 +65,8 @@ export class DeliveryService {
           return store.enqueueOutbox({ ...base, id: id + ':unavailable', kind: 'notice',
             text: '任务需要补充信息，但当前聊天无法提交补充回答。' })
         }
-        const instruction = interaction.kind === 'approval'
+        const editing = store.getInteraction(interaction.interactionId)?.workspaceEdit
+        const instruction = editing ? '在当前私聊回复「确认」写入，或回复「取消」放弃。' : interaction.kind === 'approval'
           ? '当前 Bot 不提供手动审批入口，请检查后端审批配置。'
           : `回答：${this.options.commandLink('interaction.input', interaction.interactionId + ' 回答内容')}\n多个问题请用 JSON 对象按问题 ID 回答。`
         return store.enqueueOutbox({
@@ -56,15 +77,9 @@ export class DeliveryService {
       return [store.enqueueOutbox({ ...base, id: task.requestId + ':external-wait', kind: 'notice',
         text: '任务正在等待交互，请到 DSH 界面处理。' })]
     }
-    let text = outcome.state === 'completed' ? outcome.text : outcome.state === 'cancelled'
-      ? '该任务已停止。' : outcome.error.message
-    if (task.inputUnavailable && outcome.state !== 'cancelled') text = `${inputUnavailableText}\n\n${text}`
-    const active = this.options.router.currentSession(task.routeKey)
-    if (active ? active.sessionId !== task.session.sessionId : store.getBinding(task.routeKey)?.state === 'reset') {
-      text = `任务 ${taskLabel(task)}（原会话）的结果：\n` + text
-    }
     const files = outcome.state === 'completed' ? outcome.files : undefined
-    const item = store.enqueueOutbox({ ...base, files, id: task.requestId + ':result', kind: 'result', text: this.format(text, task.session.sessionId, task.message) })
+    const id = task.requestId + ':result'
+    const item = store.getOutbox(id) ?? store.enqueueOutbox({ ...base, files, id, kind: 'result', ...this.formatResult(task, outcome) })
     if (files?.length && !this.options.replies.canSendFiles?.(task.message)) {
       if (item.state === 'ready') store.setOutboxState(item.id, 'blocked')
       return [store.enqueueOutbox({ ...base, id: task.requestId + ':file-notice', kind: 'notice',
@@ -86,6 +101,12 @@ export class DeliveryService {
       || (item.historyScope && (!auth.allowed(item.message, ['history.read']) || (item.historyScope === 'all' && !auth.isOwner(item.message))))) {
       store.setOutboxState(item.id, 'blocked'); return false
     }
+    if (item.kind === 'detail' || item.kind === 'page') {
+      if (!task || !this.details.reader(item.message) || !auth.owns(task, item.message, item.routeKey)
+        || router.workspaceFor(task.message) !== router.currentWorkspace(item.message)) {
+        store.setOutboxState(item.id, 'blocked'); return false
+      }
+    }
     if (item.interactionId) {
       const interaction = store.getInteraction(item.interactionId)
       if (interaction?.state !== 'pending' || interaction.expiresAt <= Date.now()) {
@@ -97,7 +118,7 @@ export class DeliveryService {
     }
     if (item.files?.length) {
       if (!item.address || !replies.canSendFiles?.(item.message)) { store.setOutboxState(item.id, 'blocked'); return false }
-      try { await this.filesFor(item, auth).outputs(item.message, item.files, item.taskId ?? item.id, signal) }
+      try { await this.filesFor(item, auth).outputs(item.message, item.files, item.taskId ?? item.id, signal, this.fileWorkspace(item)) }
       catch (error) {
         if (signal.aborted) return false
         if (error instanceof BotError) store.setOutboxState(item.id, error.code === 'FILE_EXPIRED' ? 'expired' : 'blocked')
@@ -135,9 +156,12 @@ export class DeliveryService {
       text: item.text,
       files: item.files,
       replyAddress: item.address,
-      fileTransfers: signal => this.filesFor(item).outputs(item.message, item.files ?? [], item.taskId ?? item.id, signal),
+      fileTransfers: signal => this.filesFor(item).outputs(item.message, item.files ?? [], item.taskId ?? item.id, signal, this.fileWorkspace(item)),
       sending: async signal => await this.canSend(item, false, signal) && store.claimOutbox(item.id),
-      sent: () => store.setOutboxState(item.id, 'sent'),
+      sent: receipt => store.transaction(() => {
+        store.setOutboxState(item.id, 'sent')
+        this.details.remember(item, receipt)
+      }),
       uncertain: () => { if (store.getOutbox(item.id)?.state === 'sending') store.setOutboxState(item.id, 'unknown') },
     }
   }

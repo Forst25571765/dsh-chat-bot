@@ -22,6 +22,7 @@
 | `src/core/commands/`、`src/commands/` | 命令注册机制与帮助、会话、任务、交互、记忆命令模块。 |
 | `src/core/session-router.ts`、`src/core/services/` | 会话策略、任务、交互、记忆、投递和恢复服务。 |
 | `src/core/ports/files.ts`、`src/core/services/files.ts`、`src/host/dsh-files.ts` | 托管文件、存储/字节流契约、文件授权及可注入的 DSH 文件桥。 |
+| `src/formatting/markdown.ts` | 从 `dsh-chat-bot/formatting` 导入 `markdownToPlainText(text)` 可获得完整纯文本。需要限制回复长度的渠道可用 `markdownToPlainTextChunks(text)` 逐段读取。 |
 | `src/channels/qq/` | `index.ts` 为入口，`client.ts` 创建 SDK 客户端，`adapter.ts` 转换消息与回复；`types.ts`、`config.ts`、`reply.ts` 分别维护契约、配置和回复策略。 |
 | `src/channels/weixin/` | `index.ts` 为入口，`types.ts` 定义客户端契约，`adapter.ts` 负责消息归一化与私有回复上下文恢复。 |
 | `src/handlers/echo.ts`、`src/handlers/dsh.ts` | 独立联调回复和原 QQ 业务入口的兼容门面。 |
@@ -29,7 +30,7 @@
 | `src/host/runtime.ts`、`src/host/config.ts`、`src/host/dsh-gateway.ts` | 原运行入口、配置和网关类型的兼容导出。 |
 | `src/host/dsh-host-gateway.ts` | 对接固定版本的 `sessionController` 与 `workspaceRegistry`，关联请求与真实回合。 |
 | `src/host/interactions.ts` | 自动同意当前管理员任务的审批、拒绝普通用户审批，桥接补充问题并维护宿主 timed wait 声明。 |
-| `src/storage/file-store.ts`、`src/host/read-attachment.ts` | 私有附件存储、过期清理，以及 DSH 按需读取文本和 PDF 的工具。 |
+| `src/storage/file-store.ts`、`src/host/read-attachment.ts` | 私有附件存储、过期清理，以及 DSH 按需读取 Word、纯文本、Markdown 和 PDF 的工具。 |
 | `src/storage/` | SQLite schema v3、稳定文件映射、事务与单实例锁；保存业务状态、记忆和回复引用。 |
 | `src/index.ts`、`src/standalone.ts` | 分别提供 DSH 插件入口和独立运行入口。 |
 | `.nvmrc`、`.npmrc`、`package.json`、`package-lock.json` | 声明开发环境、依赖版本及完整依赖树。 |
@@ -128,7 +129,13 @@ QQ_REPLY_TTL_MS=240000
 
 重启后复用活动绑定。任务提交前保存创建意图和请求 ID；同一 QQ 消息使用稳定请求 ID，配置变化不会把原消息解释成新任务。原任务与提交时的 Session 固定关联。QQ 就绪后按 `CHAT_BOT_RECOVERY_INTERVAL_MS` 扫描原任务，查询状态并继续跟踪结果，不重新提交模型任务。待发送结果会原路恢复，已发送和发送结果未知的记录不会自动重发；进程退出时处于“正在发送”的记录在重启后转为未知。
 
-每条消息前台最多等待 120 秒，可将 `CHAT_BOT_TIMEOUT_MS` 调为 1000～600000 毫秒。超时后后台继续查询；超时和插件卸载本身不等于停止宿主任务。长回复超过 1800 个 Unicode 字符时发送节选及 DSH 会话 ID，完整内容仍保存在宿主。
+每条消息前台最多等待 120 秒，可将 `CHAT_BOT_TIMEOUT_MS` 调为 1000～600000 毫秒。超时后后台继续查询，宿主继续保存完整回答。
+
+QQ 私聊把 DSH 回答中的 Markdown 标题和加粗显示为普通文字。短回答直接显示，表格按行展示并保留列名。超过 360 字的长分析先发一条短摘要，优先选取原回答的结论，最多 150 字。
+
+有更多要点时，长按那条摘要，选「回复」并发送「展开」。Shiki 会用一条最多 360 字的详细摘要补充原文里的依据、限制或下一步。两层摘要都从同一份回答提取，引用之前的摘要也能看对应的详情。只有零散文字、难以提取要点时会标为「节选」。完整回答保存在 DSH 原会话，发送 `/result [任务ID]` 也可以从 QQ 重看任务摘要。
+
+代码、差异和明确要求逐字展示的原文，1000 个 Unicode 字符以内整条原样发送，更长时提供可复制完整原文的 DSH 会话 ID。文件修改确认会在同一条消息中显示完整差异。
 
 恢复只使用原聊天的被动回复地址和消息 ID，不自动转为主动推送。`QQ_REPLY_TTL_MS` 是本地时效预算，默认 240000 毫秒，可设置 1000～300000；实际有效性仍由 QQ 平台决定。上下文过期、历史记录缺少回复地址、当前授权撤销或路由策略不匹配时，不自动发送。`/result` 默认仅 Bot 管理员可用，按命令开放后普通用户也可在原聊天取回本人的文字结果；文件发送仍须声明相应权限。有效交互回答和停止命令会刷新该任务的回复地址，最终结果仍回到同一个聊天。
 
@@ -140,7 +147,7 @@ QQ_REPLY_TTL_MS=240000
 
 管理员名单只从部署配置读取，不提供聊天命令增删。QQ 在本机 `.env` 中设置 `QQ_OWNER_USER_ID` 为主人、`QQ_ADMIN_USER_IDS=用户OpenID1,用户OpenID2` 为额外管理员；额外名单留空时只有主人。微信对应 `WEIXIN_OWNER_USER_ID` 和 `WEIXIN_ADMIN_USER_IDS`；使用 `CHAT_BOT_CHANNELS` 时配置每个渠道账号的 `ownerUserId`、`adminUserIds`。修改后重启实例生效。仓库的 `.env.example` 只保存模板，真实身份名单保存在本机 `.env`。
 
-DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装最终执行守卫。普通文字会话只允许已有的 `web_search` 和 `web_fetch`，附件阅读会话只允许 `read_attachment`。管理员的操作会话触发 DSH 审批时由插件自动同意，宿主沙箱和明确拒绝仍生效。每次工具调用检查当前身份，管理员被撤销后旧操作回合不能继续执行或回传结果。
+DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装执行守卫。普通用户的文字会话只允许已有的 `web_search` 和 `web_fetch`。附件会话对所有人只开放 `read_attachment`。Bot 主人可在独立的 QQ 文字私聊会话中读取获准项目。管理员的操作会话触发 DSH 审批时由插件自动同意，宿主沙箱和明确拒绝仍生效。每次工具调用检查当前身份。
 
 通常无需配置渠道 permissions 数组。若设置，它作为部署权限上限继续生效，公开命令也不能绕过。普通模式内部的 task.read/memory.read 用于接收本人结果和读取可见资料；系统命令是否开放另由命令 access 决定。
 
@@ -180,6 +187,25 @@ const ping: CommandDefinition<CommandContext> = {
 
 ### 会话与任务命令
 
+Bot 主人可以在 QQ 私聊中使用以下工作区命令。
+
+| 命令 | 在 QQ 中的效果 |
+| --- | --- |
+| `/ws list` 或 `/ws` | 显示当前工作区和所有已获准切换的工作区名称、ID。超过 10 个时可发 `/ws list 2` 翻页。 |
+| `/ws use dsh-chat-bot` | 结束 `/resume` 选择，回到同名工作区的普通 Bot 会话。也可使用列表中的完整 ID。 |
+| `/ws rename QQ 联调` | 将当前工作区在 DSH 中的显示名称改为「QQ 联调」。原 ID、项目路径和已有会话继续有效。 |
+| `/ws summary` 或 `/ws history` | 显示当前工作区内本人最近 3 条 QQ 私聊问题及回答摘录或状态，包含 `/new` 前的记录。Bot 主人还可看到该工作区最近 3 个 DSH 原生主会话的标题。摘要直接读取已有记录。 |
+
+默认工作区来自 `CHAT_BOT_WORKSPACE_ID`，可在本机 `.env` 的 `CHAT_BOT_WORKSPACE_IDS` 中追加其他已登记的 ID，使用逗号分隔。宿主启动时读取配置。配置了渠道 `permissions` 上限时，这组命令需要 `workspace.select`，改名另需 `workspace.rename`，摘要另需 `workspace.summary` 和 `task.read`，主人查看原生会话标题还需 `workspace.summary.native`。
+
+选择按 QQ 账号、私聊及发送者保存。DSH 重启后，下一条提问会恢复原会话并重新安装工具权限。每个工作区保留独立的会话、记忆和文件范围。群聊使用默认工作区。`/new` 会在当前工作区开启新会话。
+
+主人选好工作区后，可以在 QQ 文字私聊中请 DSH 查找项目目录或代码。DSH 可用 `list_workspace_files` 列目录，用 `search_workspace_files` 按文件路径或正文关键词查找，再用 `read_workspace_file` 核对上下文。正文命中带相对路径和从 1 开始的行号。三个工具都遵守项目及子目录的 `.gitignore`，并跳过隐藏项、依赖目录和符号链接。
+
+**在 QQ 私聊里确认文件修改。** 主人用 `/ws use` 选中额外工作区后，可发「把 README.md 里那句旧说明改成这句新说明」。Bot 会发出文件路径、行号、原文（`-`）和替换文本（`+`）。在原私聊直接回「确认」，DSH 按预览时的文件版本写入。回「取消」则放弃。其他人已修改文件时，需要看新的预览再确认。每条请求可以改一个已有 UTF-8 文本文件的一处内容，差异须能完整放进一条预览。写入沿用 DSH 的文件版本检查和沙箱策略。
+
+编辑使用额外工作区的文字会话。默认工作区管理员会话沿用宿主的原生工具，附件会话继续按只读权限处理。显式配置渠道 `permissions` 时，编辑需要 `chat.submit`、`task.read`、`workspace.select`、`workspace.edit` 和 `interaction.answer`。文字确认复用已启用的 `interaction.input`。预览过期或宿主重启后，重新发送修改请求即可。
+
 默认除 `/new` 外，下表命令均限 Bot 管理员；可通过命令 access 逐条开放或收紧。命令只对当前工作区、机器人、聊天及成员范围生效，每次重新检查身份与归属。任务 ID 可以使用 `/status` 显示的 12 位末尾标识或完整请求 ID；省略时定位当前范围中本人最近任务。管理员不能直接控制他人的任务。
 
 | 命令 | 行为 |
@@ -210,7 +236,7 @@ const ping: CommandDefinition<CommandContext> = {
 
 `CHAT_BOT_HISTORY` 是可选 JSON 对象。`timeZone` 省略时使用宿主时区。`grants` 的每项填写 `platform`、`accountId`、`userId`，默认授予查询权限，`resume: true` 另外允许切回该用户在同一私聊中创建的普通会话。若渠道配置了权限上限 `permissions`，查询须包含 `history.read`，切换同时须包含 `session.resume`。
 
-在电脑端完成一轮 DSH 工作后，可用手机查询原 ID 并 `/resume`。Bot 连接的 DSH 后台需要在线并能访问原工作目录。两端的消息写入同一历史，审批与补充问题由发起该轮的一端处理。当前选择跨 Bot 重启保存，`/new` 结束本次选择并在下一条普通消息创建新会话。
+在电脑端完成一轮 DSH 工作后，可用手机查询原 ID 并 `/resume`。续聊使用原会话自己的 DSH 工作区。Bot 连接的 DSH 后台需要在线并能访问原工作目录。两端的消息写入同一历史，审批与补充问题由发起该轮的一端处理。当前选择跨 Bot 重启保存。`/new` 结束续聊，在当前 `/ws` 选定的工作区创建新会话。`/ws history` 汇总选定工作区，`/history` 可在授权范围内按日期、标题或正文查询会话。
 
 ### 宿主交互与恢复边界
 
@@ -246,7 +272,11 @@ import { createWeixinAdapter, type WeixinClient } from 'dsh-chat-bot/weixin'
 
 ### 文件接口与接入边界
 
-DSH 插件默认保存上传原件，经固定版本宿主的原生入口提交图片和通用附件。图片由 DSH 校验，模型需要支持图片输入。通用文件可由模型使用 `read_attachment` 按文件 ID 读取，DSH 的文本读取器判断内容能否解码，PDF 可用按页提取。读取失败会报告具体原因。QQ 和微信的文件下载、上传及平台发送由各自渠道适配器接入。
+Bot 默认接收各种文件。QQ 在核对账号、聊天权限和附件大小后下载原件，DSH 通过原生文件入口接收。模型可用 `read_attachment` 读取源代码、Word（`.doc`、`.docx`）、有文字层的 PDF 等文件。文字读取支持 UTF-8、带 BOM 的 UTF-16 和常见中文 GBK/GB18030 编码。文件无法处理时会返回原因。
+
+图片由 DSH 校验格式和尺寸，当前模型须支持图片输入。单独发图时，Bot 会请模型简述画面并识别可辨认的文字。可以使用[测试图](./tests/fixtures/qq-vision.png)联调。
+
+在已授权的群里，A 可以随 @ 机器人消息上传附件。B 回复 A 的原附件消息并 @ 机器人提问，例如「刚才那个数字怎么算的」。两条提问使用同一份原件和同一个 DSH 会话，每条任务的查询和停止权仍归提问者。如果原文件消息没有 @ 机器人，QQ 需在首次引用时提供原件，之后的追问可复用这次保存的文件。
 
 | 接口/字段 | 职责与接入位置 |
 | --- | --- |
@@ -255,13 +285,13 @@ DSH 插件默认保存上传原件，经固定版本宿主的原生入口提交�
 | `FileStore` | 实现 get/put/open/delete；私有持久化元数据和内容，按幂等键去重，校验实际格式、长度，失败清理和失效处理。 |
 | `FileService` / `FileIngress` | 在接收、读取和发送前检查当前授权及文件归属，检查数量、大小、类型和有效期。 |
 | `BackendGateway.fileSupport` / `SubmitTaskRequest.inputFiles` | 声明后端输入/输出能力及可接收类型；只有经过核心授权的元数据才能交给后端。 |
-| `DshFileBridge` | prepareInputs 可返回文本块或当前 DSH 会话的原生文件回执；collectOutputs 把结果登记为当前任务的托管文件。两者按请求 ID 幂等。 |
+| `DshFileBridge` | `prepareInputs` 返回文本块或当前 DSH 会话的原生文件回执。`collectOutputs` 按请求 ID 登记结果文件。 |
 | `TaskOutcome.files` / `ReplyContent.files` | 返回文件结果，可与文字同时存在，持久化文件引用而非二进制。 |
 | `ChannelAdapter.sendFiles` / `FileTransfer` | 平台实现文件发送；核心提供描述及受授权保护的 open 流，不把任意 URL/路径当作可下载文件。 |
 
 类型和 FileService 从 `dsh-chat-bot/core` 导出，DshFileBridge 从 `dsh-chat-bot/runtime` 导出。程序装配时可向 createBot 注入 fileStore，或通过 startDshBot 装配 DSH 的默认实现。DSH 插件可提供 botFileStore、dshFileBridge 服务覆盖对应实现。
 
-渠道工厂的 context.files.receive 是入站文件入口，只可在监听启动后调用。先构造真实账号、聊天、发送者与消息身份，传入附件名称、类型、稳定 sourceId 和按需读取的字节流，取得 FileRef 后放进消息 attachments。入口在读取流前鉴权；实际平台下载留在渠道层。当前系统命令不接收附件，文件作为普通任务提交。
+QQ 适配器把本条消息的文件名、类型和延迟下载函数放在 `Delivery.incomingFiles` 中。核心校验授权和整组文件的数量、大小，再接收文件并生成 `FileRef`。其他渠道也可在监听启动后调用 `context.files.receive`，传入消息身份和字节流，将返回的 `FileRef` 放进 `message.attachments`。带文件的消息作为普通任务提交。
 
 普通用户默认可通过 `file.write` 和 `file.read` 上传及读取授权附件。可选渠道 `permissions` 数组作为权限上限。每条原附件消息绑定一个只读 DSH 会话。获准使用 Bot 的同群成员回复原附件消息时共用该会话和原件，DSH 逐条处理追问。私聊附件供本人引用。该会话对所有角色只开放 `read_attachment`，工具每次校验当前任务和附件归属。`/status`、`/stop`、`/result` 仅定位本人提交的附件任务，执行依据命令权限配置。
 
@@ -348,7 +378,7 @@ npm run build
 npm start
 ```
 
-看到“QQ 机器人已就绪，正在监听文本消息。”后，向机器人私聊发送文字，或在允许使用的群里 @ 它，预期得到“收到：原文”。Ctrl+C 停止连接。
+看到“QQ 机器人已就绪，正在监听消息。”后，向机器人私聊发送文字，或在允许使用的群里 @ 它，预期得到“收到：原文”。Ctrl+C 停止连接。
 
 作为 DSH 插件运行时，先安装固定版本宿主和插件管理工具：
 

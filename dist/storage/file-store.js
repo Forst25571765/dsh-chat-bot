@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream, createWriteStream, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { pipeline } from 'node:stream/promises';
 import { BotError } from '../core/errors.js';
 const retentionMs = 24 * 60 * 60 * 1000;
 const fileIdPattern = /^file-([a-f0-9]{64})-[a-f0-9-]{36}$/u;
@@ -82,7 +82,7 @@ export class LocalFileStore {
         const temporary = mkdtempSync(join(this.directory, stagingPrefix));
         try {
             const body = join(temporary, 'content');
-            await pipeline(request.content, createWriteStream(body, { flags: 'wx', mode: 0o600 }), { signal });
+            await writeFile(body, request.content, { flag: 'wx', mode: 0o600, signal });
             signal.throwIfAborted();
             const sizeBytes = statSync(body).size;
             if (request.sizeBytes !== undefined && request.sizeBytes !== sizeBytes)

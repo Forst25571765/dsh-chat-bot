@@ -42,6 +42,11 @@ export interface IncomingFile {
   readonly sizeBytes?: number
 }
 
+/** 入站投递持有的临时读取能力，只在消息通过鉴权并进入队列后使用。 */
+export interface IncomingAttachment extends IncomingFile {
+  open(signal: AbortSignal): AsyncIterable<Uint8Array>
+}
+
 export interface FileWriteRequest extends IncomingFile {
   readonly idempotencyKey: string
   readonly scope: FileScope

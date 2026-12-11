@@ -19,7 +19,7 @@ export declare class AuthorizationService {
     forCommand(message: ChatMessage, command: CommandPolicy, source?: ChannelIdentity): AuthorizationService;
     commandAllowed(message: ChatMessage, command: CommandPolicy): boolean;
     identities(): readonly ChannelIdentity[];
-    policy(message: ChatMessage): ChannelAccessPolicy | undefined;
+    policy(message: Pick<ChatMessage, 'platform' | 'botId'>): ChannelAccessPolicy | undefined;
     authorize(message: ChatMessage, source?: ChannelIdentity): AuthorizedContext;
     require(message: ChatMessage, permission: string, source?: ChannelIdentity): AuthorizedContext;
     allowed(message: ChatMessage, permissions?: readonly string[]): boolean;

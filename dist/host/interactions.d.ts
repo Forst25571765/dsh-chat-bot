@@ -1,7 +1,8 @@
 import type { InteractionRepository, InteractionRecord, TaskRecord } from '../core/ports/repositories.js';
 import type { DshInteractionResponse } from './dsh-gateway.js';
+import { type HostWorkspaceController } from './dsh-host-gateway.js';
 import type { HostScopedTools } from './access.js';
-import type { AttachmentToolRegistry } from './read-attachment.js';
+import type { TextToolRegistry } from './tool-registry.js';
 export interface HostAgent {
     readonly id: string;
     readonly session: {
@@ -24,7 +25,10 @@ interface HostQuestionWaiter {
 }
 export interface HostControlContext {
     get?(name: string): unknown;
-    readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<AttachmentToolRegistry>;
+    emit?(name: string, ...args: unknown[]): unknown;
+    waterfall?(name: string, ...args: unknown[]): Promise<unknown>;
+    readonly workspaceController?: HostWorkspaceController;
+    readonly tools?: Pick<HostScopedTools, 'guard'> & Partial<TextToolRegistry>;
     readonly agents: {
         get(id: string): HostAgent | undefined;
         turnBoundaryOf(session: HostAgent['session']): {
@@ -49,6 +53,7 @@ export declare class HostInteractions {
     private readonly disposers;
     constructor(ctx: HostControlContext, store: InteractionRepository, lifetime: AbortSignal, timeoutMs?: number, canInteract?: (task: TaskRecord) => boolean, canAnswer?: (task: TaskRecord) => boolean);
     private taskFor;
+    confirmWorkspaceEdit(agent: HostAgent, prompt: string, signal: AbortSignal): Promise<boolean>;
     private capture;
     private unavailableInput;
     pendingFor(taskId: string): InteractionRecord[];

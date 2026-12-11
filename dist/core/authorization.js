@@ -1,6 +1,7 @@
 import { BotError } from './errors.js';
 export const basicPermissions = Object.freeze(['help.read', 'chat.submit', 'session.reset', 'task.read', 'task.stop',
     'interaction.answer', 'memory.read', 'memory.write', 'memory.delete']);
+const workspacePermissions = new Set(['workspace.select', 'workspace.rename', 'workspace.summary', 'workspace.summary.native', 'workspace.edit']);
 const ordinaryPermissions = new Set(['chat.submit', 'session.reset', 'task.read', 'memory.read', 'file.read', 'file.write']);
 const messageScope = (message) => JSON.stringify([message.platform, message.botId, message.chatType,
     message.chatId, message.threadId ?? '', message.senderId, message.messageId]);
@@ -16,7 +17,7 @@ export class AuthorizationService {
         this.historyGrants = historyGrants;
     }
     isOwner(message) {
-        return message.senderId === this.policy(message)?.ownerUserId;
+        return Boolean(message.senderId && message.senderId === this.policy(message)?.ownerUserId);
     }
     isAdministrator(message) {
         const policy = this.policy(message);
@@ -76,6 +77,16 @@ export class AuthorizationService {
     }
     require(message, permission, source) {
         const actor = this.authorize(message, source);
+        if (workspacePermissions.has(permission)) {
+            if (message.platform !== 'qq' || message.chatType !== 'direct' || !this.isOwner(message)) {
+                throw new BotError('WORKSPACE_SCOPE', '此工作区功能仅供 Bot 主人在 QQ 私聊中使用。');
+            }
+            const permissions = this.policy(message).permissions;
+            if (permissions && (!permissions.includes('workspace.select') || !permissions.includes(permission))) {
+                throw new BotError('PERMISSION_DENIED', '当前账号没有执行该工作区操作的权限。');
+            }
+            return actor;
+        }
         if (permission === 'history.read' || permission === 'session.resume') {
             const permissions = this.policy(message).permissions;
             const resume = permission === 'session.resume';

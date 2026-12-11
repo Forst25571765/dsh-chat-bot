@@ -4,6 +4,8 @@ export declare const inputUnavailableText = "\u5F53\u524D\u804A\u5929\u65E0\u6CD
 export declare class InteractionService {
     private readonly options;
     constructor(options: ServiceDependencies);
+    workspaceEditReply(message: ChatMessage): string | undefined;
+    private previewSent;
     target(message: ChatMessage, interactionId: string): {
         task: import("../index.js").TaskRecord;
         interaction: import("../index.js").InteractionRecord;

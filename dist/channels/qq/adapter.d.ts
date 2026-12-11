@@ -12,7 +12,8 @@ export declare class QqAdapter implements ChannelAdapter {
         accountId: string;
     };
     constructor(botId: string, client: QqClient, log: Log, logIdentities?: boolean, replyPolicy?: import("../../core/contracts.js").ReplyPolicy);
-    restore(address: ReplyAddress): (text: string) => Promise<void>;
+    private send;
+    restore(address: ReplyAddress): Delivery['reply'];
     listen(receive: (delivery: Delivery) => Promise<void>, signal: AbortSignal, ready?: () => void): Promise<void>;
     private toDelivery;
 }

@@ -74,6 +74,7 @@ export class BotStore implements BotRepository {
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS bot_identity (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS workspace_selections (scope TEXT PRIMARY KEY, workspace_id TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, deleted INTEGER NOT NULL, data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS memories_scope ON memories(scope, deleted);
         CREATE TABLE IF NOT EXISTS reply_contexts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -210,9 +211,13 @@ export class BotStore implements BotRepository {
       .map(row => JSON.parse(String(row.data)) as TaskRecord)
   }
 
-  tasksForRoute(key: string): TaskRecord[] {
-    return this.db.prepare("SELECT data FROM requests WHERE json_extract(data, '$.routeKey') = ? ORDER BY rowid DESC")
-      .all(key).map(row => JSON.parse(String(row.data)) as TaskRecord)
+  tasksForRoute(key: string, recent?: { senderId: string; limit: number }): TaskRecord[] {
+    const query = "SELECT data FROM requests WHERE json_extract(data, '$.routeKey') = ?"
+    const rows = recent
+      ? this.db.prepare(query + " AND json_extract(data, '$.message.senderId') = ? ORDER BY rowid DESC LIMIT ?")
+        .all(key, recent.senderId, recent.limit)
+      : this.db.prepare(query + ' ORDER BY rowid DESC').all(key)
+    return rows.map(row => JSON.parse(String(row.data)) as TaskRecord)
   }
 
   attachmentTasksFor(message: ChatMessage): TaskRecord[] {
@@ -288,7 +293,7 @@ export class BotStore implements BotRepository {
 
   private saveOutbox(value: OutboxRecord): void {
     this.db.prepare('UPDATE outbox SET state = ?, data = ? WHERE id = ?').run(value.state, JSON.stringify(value), value.id)
-    if (value.taskId) {
+    if (value.taskId && value.kind !== 'detail' && value.kind !== 'page') {
       const task = this.getTask(value.taskId)
       if (task && ['ready', 'sending', 'sent', 'unknown'].includes(value.state)) {
         this.saveTask({ ...task, reply: { text: value.text, state: value.state as 'ready' | 'sending' | 'sent' | 'unknown' } })
@@ -316,6 +321,19 @@ export class BotStore implements BotRepository {
       if (item?.state !== 'ready') return false
       this.saveOutbox({ ...item, state: 'sending' })
       return true
+    })
+  }
+
+  getWorkspaceSelection(key: string): string | undefined {
+    const row = this.db.prepare('SELECT workspace_id FROM workspace_selections WHERE scope = ?').get(key)
+    return row && String(row.workspace_id)
+  }
+
+  setWorkspaceSelection(key: string, workspaceId: string, clearSessions: readonly string[] = []): void {
+    this.transaction(() => {
+      this.db.prepare('INSERT OR REPLACE INTO workspace_selections VALUES (?, ?)').run(key, workspaceId)
+      const clear = this.db.prepare('DELETE FROM selected_sessions WHERE key = ?')
+      for (const session of clearSessions) clear.run(session)
     })
   }
 

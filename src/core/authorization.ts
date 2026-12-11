@@ -7,6 +7,7 @@ import type { BackendSession } from './ports/backend.js'
 
 export const basicPermissions = Object.freeze(['help.read', 'chat.submit', 'session.reset', 'task.read', 'task.stop',
   'interaction.answer', 'memory.read', 'memory.write', 'memory.delete'] as const)
+const workspacePermissions = new Set(['workspace.select', 'workspace.rename', 'workspace.summary', 'workspace.summary.native', 'workspace.edit'])
 const ordinaryPermissions = new Set(['chat.submit', 'session.reset', 'task.read', 'memory.read', 'file.read', 'file.write'])
 const messageScope = (message: ChatMessage) => JSON.stringify([message.platform, message.botId, message.chatType,
   message.chatId, message.threadId ?? '', message.senderId, message.messageId])
@@ -18,7 +19,7 @@ export class AuthorizationService {
     private readonly historyGrants: () => readonly HistoryGrant[] = () => []) {}
 
   isOwner(message: ChatMessage): boolean {
-    return message.senderId === this.policy(message)?.ownerUserId
+    return Boolean(message.senderId && message.senderId === this.policy(message)?.ownerUserId)
   }
 
   isAdministrator(message: ChatMessage): boolean {
@@ -52,7 +53,7 @@ export class AuthorizationService {
 
   identities(): readonly ChannelIdentity[] { return this.policies().map(policy => ({ platform: policy.platform, accountId: policy.accountId })) }
 
-  policy(message: ChatMessage): ChannelAccessPolicy | undefined {
+  policy(message: Pick<ChatMessage, 'platform' | 'botId'>): ChannelAccessPolicy | undefined {
     return this.policies().find(policy => policy.platform === message.platform && policy.accountId === message.botId)
   }
 
@@ -76,6 +77,16 @@ export class AuthorizationService {
 
   require(message: ChatMessage, permission: string, source?: ChannelIdentity): AuthorizedContext {
     const actor = this.authorize(message, source)
+    if (workspacePermissions.has(permission)) {
+      if (message.platform !== 'qq' || message.chatType !== 'direct' || !this.isOwner(message)) {
+        throw new BotError('WORKSPACE_SCOPE', '此工作区功能仅供 Bot 主人在 QQ 私聊中使用。')
+      }
+      const permissions = this.policy(message)!.permissions
+      if (permissions && (!permissions.includes('workspace.select') || !permissions.includes(permission))) {
+        throw new BotError('PERMISSION_DENIED', '当前账号没有执行该工作区操作的权限。')
+      }
+      return actor
+    }
     if (permission === 'history.read' || permission === 'session.resume') {
       const permissions = this.policy(message)!.permissions
       const resume = permission === 'session.resume'

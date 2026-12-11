@@ -43,7 +43,8 @@ export class TaskService {
       if (!task) throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')
       return this.owned(message, task, permission)
     }
-    const candidates = [...router.taskKeysFor(message).flatMap(key => store.tasksForRoute(key)), ...(store.attachmentTasksFor?.(message) ?? [])]
+    const candidates = [...new Map([...router.taskKeysFor(message).flatMap(key => store.tasksForRoute(key)),
+      ...(store.attachmentTasksFor?.(message) ?? [])].map(task => [task.requestId, task])).values()]
       .filter(task => auth.owns(task, message, router.taskKeyFor(message, task.session)))
     const matches = id ? candidates.filter(task => task.requestId === id || task.requestId.endsWith(id))
       : candidates.sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0))
@@ -86,8 +87,10 @@ export class TaskService {
     if (['queued', 'running', 'waiting'].includes(snapshot.state)) return this.description(message, task, snapshot)
     const item = this.delivery.enqueue(task, snapshot as TaskOutcome)[0]!
     if (item.state === 'ready') this.options.store.setOutboxState(item.id, 'blocked')
-    const text = `任务 ${taskLabel(task)}：\n${item.text}`
-    return item.files?.length ? { text, files: item.files } : text
+    // 显式取回结果时用完整的宿主回答重新排版，旧回执可能已截短。
+    const body = snapshot.state === 'completed' && item.kind === 'result' ? this.delivery.formatResult(task, snapshot) : { text: item.text }
+    const text = `任务 ${taskLabel(task)}：\n${body.text}`
+    return item.files?.length || body.detail ? { ...body, text, files: item.files } : text
   }
 
   async execute(message: ChatMessage, signal: AbortSignal, context?: MessageContext, inputText = message.text): Promise<string | TrackedReply | undefined> {
@@ -127,10 +130,11 @@ export class TaskService {
         }
         const session = previous?.session ?? await router.getOrCreate(message, operationSignal)
         auth.requireResumeAccess(message, session)
-        const referenceFacts = session.route.attachmentMessageId !== undefined && message.chatType === 'group'
-          ? undefined : previous?.referenceFacts ?? this.memory.references(message)
+        const workspaceId = session.native ? session.native.workspaceId : session.route.workspaceId
+        const referenceFacts = !workspaceId || (session.route.attachmentMessageId !== undefined && message.chatType === 'group')
+          ? undefined : previous?.referenceFacts ?? this.memory.references(message, workspaceId)
         return gateway.submitTask({ session, message, requestId, replyAddress: context?.replyAddress,
-          referenceFacts, inputFiles, fileScope: this.files.scopeFor(message), inputText: previous?.inputText ?? inputText }, operationSignal)
+          referenceFacts, inputFiles, fileScope: this.files.scopeFor(message, session.route.workspaceId), inputText: previous?.inputText ?? inputText }, operationSignal)
       }
       // DSH 的 next-turn 队列每回合只取一条输入；这里只串行提交，等待和回复按请求分别处理。
       const task = route.attachmentMessageId === undefined ? await submit()

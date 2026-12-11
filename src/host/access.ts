@@ -1,11 +1,13 @@
 import { BotError } from '../core/errors.js'
 import type { AuthorizationService } from '../core/authorization.js'
-import type { BackendSession } from '../core/ports/backend.js'
+import type { BackendSession, ConversationRoute } from '../core/ports/backend.js'
 import type { BotRepository } from '../core/ports/repositories.js'
 import type { HostAgent, HostControlContext } from './interactions.js'
 import { attachmentReadTool } from './dsh-files.js'
 import { object, type HostEvent } from './dsh-host-gateway.js'
 import { botRequestId } from './session-history.js'
+import { workspaceToolNames } from './read-workspace.js'
+import { workspaceEditTool } from './workspace-edit.js'
 
 interface Execution { readonly name: string; readonly agent?: HostAgent }
 export interface HostScopedTools {
@@ -17,7 +19,7 @@ export interface HostScopedTools {
 const readonlyTools = ['web_search', 'web_fetch'] as const
 interface InstalledAccess {
   owner: HostAccess
-  readonly mode: 'attachment' | 'restricted' | 'operator' | 'native'
+  readonly mode: 'attachment' | 'workspace' | 'restricted' | 'operator' | 'native'
 }
 const installed = new WeakMap<HostAgent, InstalledAccess>()
 
@@ -27,8 +29,10 @@ export class HostAccess {
   private readonly dispose: () => void
   private readonly stopTracking: () => unknown
   private readonly nativeTurns = new WeakMap<HostAgent['session'], number>()
-  constructor(private readonly host: HostControlContext, private readonly store: Pick<BotRepository, 'getTask' | 'pendingTasksForSession' | 'bindingForSession'>,
-    private readonly auth: AuthorizationService) {
+  constructor(private readonly host: HostControlContext,
+    private readonly store: Pick<BotRepository, 'getTask' | 'pendingTasksForSession' | 'bindingForSession' | 'sessionHistory'>,
+    private readonly auth: AuthorizationService, private readonly workspaceIds: readonly string[] = [],
+    private readonly workspaceEditing = false) {
     if (!host.tools?.guard) throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少全局工具执行守卫，Bot 未启动。')
     this.dispose = host.tools.guard(execution => {
       const agent = execution.agent
@@ -51,7 +55,8 @@ export class HostAccess {
     if (!agent || !tools || typeof tools.restrict !== 'function' || typeof tools.guard !== 'function' || typeof tools.get !== 'function') {
       throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少当前版本所需的工具隔离接口，已拒绝提交。')
     }
-    const mode = session.native ? 'native' : session.route.attachmentReading ? 'attachment' : session.route.executionMode ?? 'operator'
+    const mode = session.native ? 'native' : session.route.attachmentReading ? 'attachment'
+      : session.route.workspaceReading ? 'workspace' : session.route.executionMode ?? 'operator'
     const previous = installed.get(agent)
     if (previous) {
       if (previous.mode !== mode) throw new BotError('SESSION_MODE', '不能在同一 DSH 会话内混用不同的工具权限。')
@@ -59,6 +64,7 @@ export class HostAccess {
       return
     }
     if (mode === 'attachment') tools.restrict({ allow: [attachmentReadTool] })
+    if (mode === 'workspace') tools.restrict({ allow: this.workspaceEditable(session.route) ? [...workspaceToolNames, workspaceEditTool] : workspaceToolNames })
     if (mode === 'restricted') tools.restrict({ allow: readonlyTools.filter(name => tools.get(name) !== undefined) })
     const binding: InstalledAccess = { owner: this, mode }
     installed.set(agent, binding)
@@ -69,6 +75,50 @@ export class HostAccess {
 
   isAttachmentSession(agent: HostAgent): boolean {
     return this.store.bindingForSession(agent.id)?.session.route.attachmentReading === true
+  }
+
+  isWorkspaceSession(agent: HostAgent): boolean {
+    return this.workspaceReadable(this.ownerBinding(agent)?.session.route)
+  }
+
+  isWorkspaceEditSession(agent: HostAgent): boolean {
+    return this.workspaceEditable(this.ownerBinding(agent)?.session.route)
+  }
+
+  private ownerBinding(agent: HostAgent) {
+    const binding = this.store.bindingForSession(agent.id)
+    if (!binding) return
+    const owner = binding.ownerId ?? this.store.sessionHistory?.sessionOwner(binding)
+    if (owner && this.auth.policy(binding.session.route)?.ownerUserId === owner) return binding
+  }
+
+  private workspaceEditable(route?: ConversationRoute): boolean {
+    if (!this.workspaceEditing || !route?.workspaceReading || route.attachmentReading || !this.workspaceReadable(route)) return false
+    const cap = this.auth.policy(route)?.permissions
+    return !cap || ['workspace.edit', 'interaction.answer', 'task.read'].every(permission => cap.includes(permission))
+  }
+
+  workspaceEditTask(agent: HostAgent | undefined) {
+    const task = this.workspaceTask(agent)
+    if (!this.workspaceEditable(task.session.route)) throw new BotError('WORKSPACE_EDIT_DENIED', '当前会话没有私聊工作区修改权限。')
+    this.auth.require(task.message, 'workspace.edit')
+    return task
+  }
+
+  private workspaceReadable(route?: ConversationRoute): boolean {
+    if (!route || route.attachmentReading || route.platform !== 'qq'
+      || route.chatType !== 'direct' || route.executionMode === 'restricted' || !this.workspaceIds.includes(route.workspaceId)) return false
+    const policy = this.auth.policy(route)
+    return Boolean(policy && policy.enabled !== false && (!policy.permissions || policy.permissions.includes('workspace.select')))
+  }
+
+  workspaceTask(agent: HostAgent | undefined) {
+    const task = agent && this.currentTask(agent)
+    if (!task || task.cancelRequested || task.session.native || !this.workspaceReadable(task.session.route)) {
+      throw new BotError('WORKSPACE_SCOPE', '只能由 Bot 主人在 QQ 私聊中读取本次任务获准的工作区。')
+    }
+    this.auth.require(task.message, 'workspace.select')
+    return task
   }
 
   attachment(agent: HostAgent | undefined, fileId: string) {
@@ -114,9 +164,20 @@ export class HostAccess {
     try {
       const task = this.currentTask(agent)
       if (task.session.route.attachmentReading) {
-        return execution.name === attachmentReadTool ? undefined : '附件阅读会话只允许读取本次附件，不能执行其他工具。'
+        return execution.name === attachmentReadTool ? undefined : '附件只读会话不能执行此操作。'
+      }
+      if (execution.name === workspaceEditTool) {
+        this.workspaceEditTask(agent)
+        return
+      }
+      if (workspaceToolNames.includes(execution.name)) {
+        this.workspaceTask(agent)
+        return
       }
       if (execution.name === attachmentReadTool) return '只能在附件阅读会话中读取本次附件。'
+      if (task.session.route.workspaceReading && !task.session.native) {
+        return '此工作区会话只允许使用获准的工作区工具。'
+      }
       if (task.session.route.executionMode === 'restricted' && !readonlyTools.includes(execution.name as typeof readonlyTools[number])) {
         return '普通用户仅可问答、阅读授权附件和搜索公开网页，不能执行电脑操作。'
       }
