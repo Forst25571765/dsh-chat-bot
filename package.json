@@ -27,6 +27,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node --env-file-if-exists=.env dist/standalone.js",
     "weixin:login": "node --env-file-if-exists=.env dist/weixin-login.js",
+    "weixin:echo": "node --env-file-if-exists=.env dist/weixin-echo.js",
     "test": "node --test",
     "check:host": "node scripts/check-dsh-host.mjs",
     "check": "npm run typecheck && npm run build && npm test"

@@ -15,6 +15,8 @@ export interface WeixinReplyTarget {
   readonly userId: string
   /** 来自入站消息的上下文令牌；不作为模型输入或通用消息正文。 */
   readonly contextToken: string
+  /** 入站时间戳，供动态判定原 contextToken 时效。 */
+  readonly receivedAt?: number
 }
 
 /** 客户端归一化后的私聊文字，不表示微信后端原始 JSON 格式。 */
@@ -40,6 +42,8 @@ export interface WeixinClient {
   sendText(target: WeixinReplyTarget, text: string, signal: AbortSignal): Promise<void>
   /** 由实际协议客户端校验恢复上下文；可用时启用持久化恢复。 */
   canReply?(target: WeixinReplyTarget, signal: AbortSignal): boolean | Promise<boolean>
+  /** 可选输入态提示，返回幂等取消函数。 */
+  startTyping?(target: WeixinReplyTarget, signal: AbortSignal): () => void
 }
 
 /**

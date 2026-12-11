@@ -146,6 +146,15 @@ export class DeliveryService {
       store.setOutboxState(item.id, 'blocked'); return false
     }
     if (replies.available?.(item.message) === false) return false
+    if (replies.canReply) {
+      try {
+        if (!await replies.canReply(address, signal)) {
+          store.setOutboxState(item.id, 'expired'); return false
+        }
+      } catch {
+        return false
+      }
+    }
     return true
   }
 

@@ -4,10 +4,17 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { WeixinAdapter, WeixinLocalStore, IlinkApi, loginWeixin, renderTerminalQr, resolveWeixinToken, defaultWeixinStoreDir } from 'dsh-chat-bot/weixin'
+import { WeixinAdapter, WeixinLocalStore, IlinkApi, loginWeixin, renderTerminalQr, resolveWeixinToken, defaultWeixinStoreDir,
+  ClawBotWeixinClient, weixinReplyPolicy, WEIXIN_MAX_REPLY_CHARS } from 'dsh-chat-bot/weixin'
+import { createBot } from 'dsh-chat-bot/runtime'
+import { BotError } from '../dist/core/errors.js'
+import { DshHostGateway } from '../dist/host/dsh-host-gateway.js'
+import { HostInteractions } from '../dist/host/interactions.js'
+import { HostAccess } from '../dist/host/access.js'
+import { requestIdFor } from '../dist/core/session-router.js'
 import { BotStore } from '../dist/storage/bot-store.js'
 import { runBot } from '../dist/core/bot.js'
-import { deferred } from './support/controlled-host.mjs'
+import { ControlledHost, deferred } from './support/controlled-host.mjs'
 import { until } from './support/bot-runtime.mjs'
 
 class Client {
@@ -322,4 +329,234 @@ test('终端二维码渲染可在 Node 24 的 ESM 环境中使用', () => {
   assert.equal(typeof output, 'string')
   assert.ok(output.split('\n').length > 5)
   assert.match(output, /[▀▄█]/u)
+})
+
+// ---- 以下为 ClawBot 客户端、排版策略、新鲜 token 兜底与输入态的离线测试 ----
+
+test('微信回复策略在私聊回答中将 Markdown 转为纯文本并限制长度，命令提示保留原文', () => {
+  const policy = weixinReplyPolicy()
+  const formatted = policy.format('## 结论\n\n**加粗**内容\n\n| 项 | 值 |\n| --- | --- |\n| 状态 | 正常 |', 's1', { kind: 'answer', chatType: 'direct' })
+  assert.doesNotMatch(formatted, /##|\*\*|\|/)
+  assert.match(formatted, /结论/)
+  assert.match(formatted, /加粗内容/)
+  assert.match(formatted, /项：状态\n值：正常/)
+  const longText = '字'.repeat(WEIXIN_MAX_REPLY_CHARS + 50)
+  const truncated = policy.format(longText, 'sess-xyz', { kind: 'answer', chatType: 'direct' })
+  assert.match(truncated, /结果较长.*sess-xyz/)
+  assert.ok([...truncated].length < WEIXIN_MAX_REPLY_CHARS)
+  assert.equal(policy.format('**保留原样**', 's1', { kind: 'command', chatType: 'direct' }), '**保留原样**')
+})
+
+test('ClawBot 客户端加载游标、不阻塞长任务并发控制消息、异常退避重连，遇到 -14 停止', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'weixin-client-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const store = new WeixinLocalStore(directory)
+  store.saveCursor('bot@im.bot', 'cursor-0')
+  const sent = []
+  let pollCount = 0
+  let readyCount = 0
+  const releaseSlow = deferred()
+  const secondPoll = deferred()
+  const api = {
+    async getUpdates(cursor, abortSignal) {
+      pollCount++
+      if (pollCount === 1) {
+        assert.equal(cursor, 'cursor-0')
+        return { nextCursor: 'cursor-1', messages: [{ senderId: 'alice', contextToken: 'ctx-1', messageId: 'm1', text: 'slow', receivedAt: 1000 }] }
+      }
+      if (pollCount === 2) {
+        assert.equal(cursor, 'cursor-1')
+        throw new BotError('WEIXIN_HTTP', 'temporary 502')
+      }
+      if (pollCount === 3) {
+        return { nextCursor: 'cursor-2', messages: [{ senderId: 'alice', contextToken: 'ctx-2', messageId: 'm2', text: '/status', receivedAt: 2000 }] }
+      }
+      await secondPoll.promise
+      abortSignal.throwIfAborted()
+      return { nextCursor: 'cursor-2', messages: [] }
+    },
+    async sendMessage(input) { sent.push(input) },
+    async getConfig() { return {} },
+    async sendTyping() {},
+  }
+  const client = new ClawBotWeixinClient({
+    botId: 'bot@im.bot', api, store, now: () => 2500, sleep: async () => {}, readyDelayMs: 5, retryBaseMs: 1, retryMaxMs: 5,
+  })
+  const controller = new AbortController()
+  const received = []
+  const running = client.listen(async msg => {
+    received.push(msg.messageId)
+    if (msg.text === 'slow') await releaseSlow.promise
+    await client.sendText(msg.replyTarget, msg.text === '/status' ? 'running' : 'done', controller.signal)
+  }, controller.signal, () => { readyCount++ })
+  await until(() => received.includes('m2'))
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].text, 'running')
+  assert.equal(store.loadCursor('bot@im.bot'), 'cursor-2')
+  assert.ok(readyCount >= 2)
+  releaseSlow.resolve()
+  await until(() => sent.length === 2)
+  assert.equal(sent[1].text, 'done')
+  controller.abort()
+  secondPoll.resolve()
+  await running
+
+  // 遇到 errcode -14 立即停止监听，不进入无限重连。
+  const logs = []
+  let expiredPolls = 0
+  const expiredClient = new ClawBotWeixinClient({
+    botId: 'bot@im.bot',
+    api: {
+      async getUpdates() { expiredPolls++; throw new BotError('WEIXIN_SESSION_EXPIRED', 'expired') },
+      async sendMessage() {}, async getConfig() { return {} }, async sendTyping() {},
+    },
+    log: { info() {}, warn() {}, error: value => logs.push(value) },
+    sleep: async () => {},
+  })
+  await assert.rejects(expiredClient.listen(async () => {}, new AbortController().signal), { code: 'WEIXIN_SESSION_EXPIRED' })
+  assert.equal(expiredPolls, 1)
+  assert.match(logs.join('\n'), /-14/)
+})
+
+test('长任务原 contextToken 过期后可借用同用户新鲜 token 送达，全过期则标为 expired 并支持 /result 取回', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'weixin-fallback-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  let now = 1_000_000
+  const sent = []
+  const queue = []
+  let pollWake = deferred()
+  const pushPoll = item => { queue.push(item); pollWake.resolve(); pollWake = deferred() }
+  const api = {
+    async getUpdates(cursor, abortSignal) {
+      while (!queue.length) {
+        if (abortSignal.aborted) abortSignal.throwIfAborted()
+        await Promise.race([pollWake.promise, new Promise((_, reject) => abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true }))])
+      }
+      return { nextCursor: cursor, messages: queue.splice(0) }
+    },
+    async sendMessage(input) { sent.push(input) },
+    async getConfig() { return {} },
+    async sendTyping() {},
+  }
+  const client = new ClawBotWeixinClient({ botId: 'wx-app', api, contextTtlMs: 150_000, now: () => now, sleep: async () => {}, readyDelayMs: 5 })
+  const store = new BotStore(join(directory, 'state.sqlite'))
+  t.after(() => store.close())
+  const controller = new AbortController()
+  const host = new ControlledHost()
+  let turn1 = deferred()
+  host.onTurn = () => turn1.promise
+  let bot
+  const bridge = new HostInteractions(host, store, controller.signal, 10_000,
+    task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)
+      && bot.auth.canContinue(task.message, task.session)),
+    task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
+  const integration = { host, interactions: bridge }
+  const gateway = new DshHostGateway(host, host.workspaces, store, integration)
+  const adapter = new WeixinAdapter({ botId: 'wx-app', baseURL: 'https://ilink.example.invalid', tokenRef: 'wx-app' }, client, { contexts: store })
+  bot = createBot({
+    config: { workspaceId: 'w1', groupSessionMode: 'shared', timeoutMs: 10_000, recoveryIntervalMs: 5_000 },
+    store, gateway, log: { info() {}, warn() {}, error() {} },
+    channels: [{ platform: 'weixin', accountId: 'wx-app', adapter, authorization: {
+      platform: 'weixin', accountId: 'wx-app', ownerUserId: 'alice', allowedUserIds: ['alice'], allowedGroupIds: [], publicChat: false,
+    } }],
+  })
+  const access = integration.access = new HostAccess(host, store, bot.auth)
+  t.after(() => { access.close(); bridge.close() })
+  const running = bot.run(controller.signal)
+  try {
+    // 场景 A：M1 在 t=0 带 ctx-1 发起；t=100s 用户发 /status 带 ctx-2；t=180s M1 完成（ctx-1 已过 150s），自动借用 ctx-2 送达。
+    pushPoll({ senderId: 'alice', contextToken: 'ctx-1', messageId: 'm1', text: 'long task 1', receivedAt: now })
+    await until(() => host.prompts.length === 1)
+    now += 100_000
+    pushPoll({ senderId: 'alice', contextToken: 'ctx-2', messageId: 'm2', text: '/status', receivedAt: now })
+    await until(() => sent.length === 1)
+    assert.equal(sent[0].contextToken, 'ctx-2')
+    now += 80_000 // total +180s for m1, +80s for m2
+    turn1.resolve({ text: 'answer-with-fallback' })
+    await until(() => sent.length === 2)
+    assert.equal(sent[1].text, 'answer-with-fallback')
+    assert.equal(sent[1].contextToken, 'ctx-2')
+    assert.equal(store.getOutbox(requestIdFor({ platform: 'weixin', botId: 'wx-app', chatType: 'direct', chatId: 'alice', messageId: 'm1' }) + ':result').state, 'sent')
+
+    // 场景 B：M3 发起后无新消息且超时 180s，DeliveryService 在 claim 前拦截并标为 expired（而非 unknown），随后 /result 用 ctx-3 取回。
+    turn1 = deferred()
+    now += 200_000 // 让 ctx-2 也彻底过期
+    pushPoll({ senderId: 'alice', contextToken: 'ctx-3', messageId: 'm3', text: 'long task 2', receivedAt: now })
+    await until(() => host.prompts.length === 2)
+    now += 180_000
+    turn1.resolve({ text: 'expired-answer' })
+    const m3OutboxId = requestIdFor({ platform: 'weixin', botId: 'wx-app', chatType: 'direct', chatId: 'alice', messageId: 'm3' }) + ':result'
+    await until(() => store.getOutbox(m3OutboxId)?.state === 'expired')
+    assert.equal(sent.length, 2)
+    pushPoll({ senderId: 'alice', contextToken: 'ctx-4', messageId: 'm4', text: '/result', receivedAt: now })
+    await until(() => sent.length === 3)
+    assert.match(sent[2].text, /expired-answer/)
+    assert.equal(sent[2].contextToken, 'ctx-4')
+  } finally {
+    controller.abort()
+    await running
+  }
+})
+
+test('输入态心跳：快消息不触发，慢消息缓存 ticket、定时续期并在回复前取消，接口异常不阻断回复', async () => {
+  const calls = []
+  let pollServed = false
+  let now = 1000
+  const releaseSlow = deferred()
+  const fastDone = deferred()
+  const slowDone = deferred()
+  const queue = [
+    { senderId: 'alice', contextToken: 'c1', messageId: 'fast', text: 'hi', receivedAt: 1000 },
+  ]
+  let wake = deferred()
+  const api = {
+    async getUpdates(cursor, abortSignal) {
+      if (!pollServed) { pollServed = true; return { nextCursor: cursor, messages: queue.splice(0) } }
+      while (!queue.length) {
+        if (abortSignal.aborted) abortSignal.throwIfAborted()
+        await Promise.race([wake.promise, new Promise((_, reject) => abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true }))])
+      }
+      return { nextCursor: cursor, messages: queue.splice(0) }
+    },
+    async sendMessage(input) { calls.push({ type: 'send', text: input.text }) },
+    async getConfig(userId) { calls.push({ type: 'getConfig', userId }); return { typingTicket: 'ticket-1' } },
+    async sendTyping(userId, ticket, status) { calls.push({ type: 'typing', userId, ticket, status }) },
+  }
+  const client = new ClawBotWeixinClient({
+    botId: 'wx', api, now: () => now, typingDelayMs: 30, typingRefreshMs: 25,
+    readyDelayMs: 5,
+  })
+  const adapter = new WeixinAdapter({ botId: 'wx', baseURL: 'https://ilink.example.invalid', tokenRef: 'wx' }, client)
+  const controller = new AbortController()
+  const running = runBot(adapter, async message => {
+    if (message.messageId === 'fast') { fastDone.resolve(); return 'fast-reply' }
+    if (message.messageId === 'slow-1') { await releaseSlow.promise; slowDone.resolve(); return 'slow-reply-1' }
+    await new Promise(resolve => setTimeout(resolve, 50))
+    return 'slow-reply-2'
+  }, controller.signal)
+  try {
+    await fastDone.promise
+    await until(() => calls.some(c => c.type === 'send' && c.text === 'fast-reply'))
+    assert.equal(calls.some(c => c.type === 'getConfig' || c.type === 'typing'), false)
+
+    // 慢消息触发一次 getConfig 与 typing(status=1)，并在发送前发 typing(status=2)
+    queue.push({ senderId: 'alice', contextToken: 'c2', messageId: 'slow-1', text: 'slow', receivedAt: now })
+    wake.resolve(); wake = deferred()
+    await until(() => calls.filter(c => c.type === 'typing' && c.status === 1).length >= 2)
+    releaseSlow.resolve()
+    await slowDone.promise
+    await until(() => calls.some(c => c.type === 'send' && c.text === 'slow-reply-1'))
+    await until(() => calls.some(c => c.type === 'typing' && c.status === 2))
+    assert.equal(calls.filter(c => c.type === 'getConfig').length, 1)
+
+    // 缓存未过期，第二条慢消息复用 typing_ticket；即使 sendTyping 抛错也不阻断正常回复
+    api.sendTyping = async () => { throw new Error('typing failed') }
+    queue.push({ senderId: 'alice', contextToken: 'c3', messageId: 'slow-2', text: 'slow2', receivedAt: now })
+    wake.resolve(); wake = deferred()
+    await until(() => calls.some(c => c.type === 'send' && c.text === 'slow-reply-2'))
+    assert.equal(calls.filter(c => c.type === 'getConfig').length, 1)
+  } finally {
+    controller.abort()
+    await running
+  }
 })

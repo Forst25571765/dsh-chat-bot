@@ -32,6 +32,10 @@ export class ChannelRegistry implements ReplyPolicyProvider, ChannelAdapter {
   policy(message: Pick<ChatMessage, 'platform' | 'botId'>): ReplyPolicy { return this.entry(message)?.adapter.replyPolicy ?? plainText }
   available(message: Pick<ChatMessage, 'platform' | 'botId'>): boolean { return this.online.has(key(message.platform, message.botId)) }
   recoverable(message: Pick<ChatMessage, 'platform' | 'botId'>): boolean { return Boolean(this.entry(message)?.adapter.restore) }
+  canReply(address: ReplyAddress, signal: AbortSignal): boolean | Promise<boolean> {
+    const entry = this.entry(address)
+    return entry?.adapter.canReply ? entry.adapter.canReply(address, signal) : true
+  }
   canSendFiles(message: Pick<ChatMessage, 'platform' | 'botId'>): boolean { return Boolean(this.entry(message)?.adapter.sendFiles) }
 
   async sendFiles(address: ReplyAddress, files: readonly FileTransfer[], signal: AbortSignal): Promise<void> {

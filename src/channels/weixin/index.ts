@@ -7,3 +7,6 @@ export { IlinkApi, DEFAULT_ILINK_BASE_URL, ILINK_SESSION_EXPIRED_ERRCODE, checkI
 export type { IlinkApiOptions, IlinkInboundMessage, IlinkQrCode, IlinkQrState, IlinkQrStatus, IlinkUpdatesResult, IlinkDebugInfo } from './ilink.js'
 export { loginWeixin, renderTerminalQr } from './login.js'
 export type { LoginWeixinOptions } from './login.js'
+export { ClawBotWeixinClient, createClawBotWeixinClient, DEFAULT_WEIXIN_CONTEXT_TTL_MS } from './client.js'
+export type { ClawBotWeixinClientOptions, CreateClawBotWeixinClientOptions } from './client.js'
+export { weixinReplyPolicy, WEIXIN_MAX_REPLY_CHARS, WEIXIN_TRUNCATE_CHARS } from './reply.js'
