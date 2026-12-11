@@ -7,6 +7,12 @@ export const ILINK_CHANNEL_VERSION = '2.4.6'
 export const ILINK_APP_ID = 'bot'
 export const ILINK_CLIENT_VERSION = '132102'
 export const ILINK_SESSION_EXPIRED_ERRCODE = -14
+export const ITEM_TEXT = 1
+export const ITEM_IMAGE = 2
+export const ITEM_VOICE = 3
+export const ITEM_FILE = 4
+export const TYPING_START = 1
+export const TYPING_CANCEL = 2
 
 export interface IlinkQrCode {
   /** 轮询扫码状态用的票据。 */
@@ -48,7 +54,6 @@ export interface IlinkInboundMessage {
 export interface IlinkUpdatesResult {
   readonly messages: readonly IlinkInboundMessage[]
   readonly nextCursor: string
-  readonly longpollTimeoutMs?: number
 }
 
 export interface IlinkApiOptions {
@@ -115,39 +120,22 @@ export function checkIlinkResponse(endpoint: string, status: number, body: unkno
 }
 
 function extractMediaAttachment(item: Record<string, unknown>, sourceId: string, fromQuote?: true): IlinkInboundAttachment | undefined {
-  if (item.type === 2) {
-    const img = record(item.image_item)
-    const media = record(img?.media)
-    const encryptQueryParam = text(media?.encrypt_query_param)
-    const fullUrl = text(media?.full_url)
-    if (!encryptQueryParam && !fullUrl) return
-    const aesKey = text(img?.aeskey) ?? text(media?.aes_key)
-    const fileName = text(img?.file_name)
-    return {
-      kind: 'image', sourceId,
-      ...(fileName ? { fileName } : {}),
-      ...(encryptQueryParam ? { encryptQueryParam } : {}),
-      ...(fullUrl ? { fullUrl } : {}),
-      ...(aesKey ? { aesKey } : {}),
-      ...(fromQuote ? { fromQuote } : {}),
-    }
-  }
-  if (item.type === 4) {
-    const file = record(item.file_item)
-    const media = record(file?.media)
-    const encryptQueryParam = text(media?.encrypt_query_param)
-    const fullUrl = text(media?.full_url)
-    if (!encryptQueryParam && !fullUrl) return
-    const aesKey = text(media?.aes_key) ?? text(file?.aeskey)
-    const fileName = text(file?.file_name)
-    return {
-      kind: 'file', sourceId,
-      ...(fileName ? { fileName } : {}),
-      ...(encryptQueryParam ? { encryptQueryParam } : {}),
-      ...(fullUrl ? { fullUrl } : {}),
-      ...(aesKey ? { aesKey } : {}),
-      ...(fromQuote ? { fromQuote } : {}),
-    }
+  const kind = item.type === ITEM_IMAGE ? 'image' : item.type === ITEM_FILE ? 'file' : undefined
+  if (!kind) return
+  const payload = record(kind === 'image' ? item.image_item : item.file_item)
+  const media = record(payload?.media)
+  const encryptQueryParam = text(media?.encrypt_query_param)
+  const fullUrl = text(media?.full_url)
+  if (!encryptQueryParam && !fullUrl) return
+  const aesKey = kind === 'image' ? (text(payload?.aeskey) ?? text(media?.aes_key)) : (text(media?.aes_key) ?? text(payload?.aeskey))
+  const fileName = text(payload?.file_name)
+  return {
+    kind, sourceId,
+    ...(fileName ? { fileName } : {}),
+    ...(encryptQueryParam ? { encryptQueryParam } : {}),
+    ...(fullUrl ? { fullUrl } : {}),
+    ...(aesKey ? { aesKey } : {}),
+    ...(fromQuote ? { fromQuote } : {}),
   }
 }
 
@@ -157,8 +145,8 @@ function capQuoteText(value: string): string {
   return chars.length > 1000 ? chars.slice(0, 1000).join('') + '…' : trimmed
 }
 
-/** 把原始 iLink 消息收敛为私聊文字（含语音转写）、引用上下文与图片/文件附件。 */
-export function extractInboundText(raw: unknown): IlinkInboundMessage | undefined {
+/** 把原始 iLink 消息收敛为私聊文字（含语音转写）、引用文本与图片/文件附件；不做命令分类。 */
+export function extractInboundMessage(raw: unknown): IlinkInboundMessage | undefined {
   const message = record(raw)
   if (!message) return
   if (typeof message.message_type === 'number' && message.message_type !== 1) return
@@ -179,13 +167,13 @@ export function extractInboundText(raw: unknown): IlinkInboundMessage | undefine
     const refItem = record(ref.message_item)
     let matchedMedia = false
     if (refItem) {
-      if (refItem.type === 1) {
+      if (refItem.type === ITEM_TEXT) {
         const quoted = text(record(refItem.text_item)?.text)
         if (quoted) quotedParts.push(quoted)
-      } else if (refItem.type === 3) {
+      } else if (refItem.type === ITEM_VOICE) {
         const quoted = text(record(refItem.voice_item)?.text)
         if (quoted) quotedParts.push(quoted)
-      } else if (refItem.type === 2 || refItem.type === 4) {
+      } else if (refItem.type === ITEM_IMAGE || refItem.type === ITEM_FILE) {
         const attachment = extractMediaAttachment(refItem, 'quote-' + (quotedAttachments.length + 1), true)
         if (attachment) { quotedAttachments.push(attachment); matchedMedia = true }
       }
@@ -198,13 +186,13 @@ export function extractInboundText(raw: unknown): IlinkInboundMessage | undefine
   for (const item of items) {
     const entry = record(item)
     if (!entry) continue
-    if (entry.type === 1) {
+    if (entry.type === ITEM_TEXT) {
       const content = text(record(entry.text_item)?.text)
       if (content) textParts.push(content)
-    } else if (entry.type === 3) {
+    } else if (entry.type === ITEM_VOICE) {
       const content = text(record(entry.voice_item)?.text)
       if (content) textParts.push(content)
-    } else if (entry.type === 2 || entry.type === 4) {
+    } else if (entry.type === ITEM_IMAGE || entry.type === ITEM_FILE) {
       const attachment = extractMediaAttachment(entry, 'part-' + (directAttachments.length + 1))
       if (attachment) directAttachments.push(attachment)
     }
@@ -214,22 +202,16 @@ export function extractInboundText(raw: unknown): IlinkInboundMessage | undefine
   const attachments = directAttachments.length ? directAttachments : quotedAttachments
   const quotedText = quotedParts.length ? capQuoteText(quotedParts.join('\n')) : undefined
   const body = textParts.join('\n').trim()
-  const isCommandOrConfirm = body.startsWith('/') || body.startsWith('\\') || body === '确认' || body === '取消'
-  const finalText = quotedText && !isCommandOrConfirm
-    ? (body ? `[引用消息]\n${quotedText}\n\n${body}` : `[引用消息]\n${quotedText}`)
-    : body
-  if (!senderId || !contextToken || !messageId || !messageId.trim() || (!finalText && !attachments.length)) return
+  if (!senderId || !contextToken || !messageId || !messageId.trim() || (!body && !quotedText && !attachments.length)) return
   const ms = typeof message.create_time_ms === 'number' ? message.create_time_ms
     : typeof message.create_time === 'number' ? message.create_time * 1000 : undefined
   const receivedAt = ms !== undefined && Number.isFinite(ms) && ms > 0 ? Math.min(ms, Date.now()) : Date.now()
   return {
-    senderId, contextToken, messageId, text: finalText, receivedAt,
+    senderId, contextToken, messageId, text: body, receivedAt,
     ...(quotedText ? { quotedText } : {}),
     ...(attachments.length ? { attachments } : {}),
   }
 }
-
-export const extractInboundMessage = extractInboundText
 
 /** iLink HTTPS JSON 协议层：无游标、定时器或令牌缓存，便于用假 fetch 单测。 */
 export class IlinkApi {
@@ -305,10 +287,8 @@ export class IlinkApi {
       }
       throw error
     }
-    const messages = (messageList(body) ?? []).flatMap(raw => extractInboundText(raw) ?? [])
-    const timeout = body.longpolling_timeout_ms
-    return { messages, nextCursor: text(body.get_updates_buf) ?? cursor,
-      ...(typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0 ? { longpollTimeoutMs: timeout } : {}) }
+    const messages = (messageList(body) ?? []).flatMap(raw => extractInboundMessage(raw) ?? [])
+    return { messages, nextCursor: text(body.get_updates_buf) ?? cursor }
   }
 
   async sendMessage(input: { toUserId: string; text: string; contextToken: string; clientId?: string }, signal: AbortSignal): Promise<void> {
@@ -328,7 +308,7 @@ export class IlinkApi {
     return { typingTicket: text(body.typing_ticket) }
   }
 
-  async sendTyping(userId: string, typingTicket: string, status: 1 | 2, signal: AbortSignal): Promise<void> {
+  async sendTyping(userId: string, typingTicket: string, status: typeof TYPING_START | typeof TYPING_CANCEL, signal: AbortSignal): Promise<void> {
     await this.request('/ilink/bot/sendtyping', { method: 'POST', body: {
       ilink_user_id: userId, to_user_id: userId, typing_ticket: typingTicket, status,
       base_info: { channel_version: ILINK_CHANNEL_VERSION },

@@ -21,7 +21,7 @@ export interface WeixinReplyTarget {
 }
 
 /** 客户端归一化后的私聊文字，不表示微信后端原始 JSON 格式。 */
-export interface WeixinTextMessage extends Pick<ChatMessage, 'senderId' | 'messageId' | 'text' | 'attachments'> {
+export interface WeixinTextMessage extends Pick<ChatMessage, 'senderId' | 'messageId' | 'text' | 'quotedText' | 'attachments'> {
   readonly replyTarget: WeixinReplyTarget
   readonly incomingFiles?: readonly IncomingAttachment[]
   readonly incomingFilesFromQuote?: true

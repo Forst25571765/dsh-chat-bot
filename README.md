@@ -142,13 +142,13 @@ QQ 私聊把 DSH 回答中的 Markdown 标题和加粗显示为普通文字。�
 
 ### 多渠道装配与授权
 
-保留原 QQ 环境变量即可沿用现有部署。需要多个账号时，设置 `CHAT_BOT_CHANNELS` 为 JSON 数组，每项分别声明 `platform`、`accountId`、用户/群白名单、管理员、群策略与可选操作权限。QQ 的 `secretEnv` 指向保存密钥的环境变量名；微信需要实际客户端工厂。完整示例见 [.env.example](./.env.example)。设置数组后以数组为准，`[]` 表示停用全部渠道。
+保留原 QQ 环境变量即可沿用现有部署。需要多个账号时，设置 `CHAT_BOT_CHANNELS` 为 JSON 数组，每项分别声明 `platform`、`accountId`、用户/群白名单、管理员、群策略与可选操作权限。QQ 的 `secretEnv` 指向保存密钥的环境变量名；微信默认使用内置 ClawBot 客户端（也可注入自定义客户端工厂）。完整示例见 [.env.example](./.env.example)。设置数组后以数组为准，`[]` 表示停用全部渠道。
 
 所有渠道均检查注册来源与账号身份；两个平台相同的用户 ID 文本不会互相授权。渠道项使用 ownerUserId 指定主人、publicChat 控制公开普通对话。默认普通用户只可对话和新建本人会话；其他命令可通过注册声明或部署配置逐条开放，别名共用原命令的访问规则。查询、停止、取回结果和回答交互继续核对原聊天与任务提交者。
 
 管理员名单只从部署配置读取，不提供聊天命令增删。QQ 在本机 `.env` 中设置 `QQ_OWNER_USER_ID` 为主人、`QQ_ADMIN_USER_IDS=用户OpenID1,用户OpenID2` 为额外管理员；额外名单留空时只有主人。微信对应 `WEIXIN_OWNER_USER_ID` 和 `WEIXIN_ADMIN_USER_IDS`；使用 `CHAT_BOT_CHANNELS` 时配置每个渠道账号的 `ownerUserId`、`adminUserIds`。修改后重启实例生效。仓库的 `.env.example` 只保存模板，真实身份名单保存在本机 `.env`。
 
-DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装执行守卫。普通用户的文字会话只允许已有的 `web_search` 和 `web_fetch`。附件会话对所有人只开放 `read_attachment`。Bot 主人可在独立的 QQ 文字私聊会话中读取获准项目。管理员的操作会话触发 DSH 审批时由插件自动同意，宿主沙箱和明确拒绝仍生效。每次工具调用检查当前身份。
+DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装执行守卫。普通用户的文字会话只允许已有的 `web_search` 和 `web_fetch`。附件会话对所有人只开放 `read_attachment`。Bot 主人可在独立的私聊会话中读取获准项目。管理员的操作会话触发 DSH 审批时由插件自动同意，宿主沙箱和明确拒绝仍生效。每次工具调用检查当前身份。
 
 通常无需配置渠道 permissions 数组。若设置，它作为部署权限上限继续生效，公开命令也不能绕过。普通模式内部的 task.read/memory.read 用于接收本人结果和读取可见资料；系统命令是否开放另由命令 access 决定。
 
@@ -190,16 +190,16 @@ const ping: CommandDefinition<CommandContext> = {
 
 Bot 主人可以在私聊（QQ 与微信）中使用以下工作区命令。
 
-| 命令 | 在 QQ 中的效果 |
+| 命令 | 效果 |
 | --- | --- |
 | `/ws list` 或 `/ws` | 显示当前工作区和所有已获准切换的工作区名称、ID。超过 10 个时可发 `/ws list 2` 翻页。 |
 | `/ws use dsh-chat-bot` | 结束 `/resume` 选择，回到同名工作区的普通 Bot 会话。也可使用列表中的完整 ID。 |
 | `/ws rename QQ 联调` | 将当前工作区在 DSH 中的显示名称改为「QQ 联调」。原 ID、项目路径和已有会话继续有效。 |
-| `/ws summary` 或 `/ws history` | 显示当前工作区内本人最近 3 条 QQ 私聊问题及回答摘录或状态，包含 `/new` 前的记录。Bot 主人还可看到该工作区最近 3 个 DSH 原生主会话的标题。摘要直接读取已有记录。 |
+| `/ws summary` 或 `/ws history` | 显示当前工作区内本人最近 3 条私聊问题及回答摘录或状态，包含 `/new` 前的记录。Bot 主人还可看到该工作区最近 3 个 DSH 原生主会话的标题。摘要直接读取已有记录。 |
 
 默认工作区来自 `CHAT_BOT_WORKSPACE_ID`，可在本机 `.env` 的 `CHAT_BOT_WORKSPACE_IDS` 中追加其他已登记的 ID，使用逗号分隔。宿主启动时读取配置。配置了渠道 `permissions` 上限时，这组命令需要 `workspace.select`，改名另需 `workspace.rename`，摘要另需 `workspace.summary` 和 `task.read`，主人查看原生会话标题还需 `workspace.summary.native`。
 
-选择按 QQ 账号、私聊及发送者保存。DSH 重启后，下一条提问会恢复原会话并重新安装工具权限。每个工作区保留独立的会话、记忆和文件范围。群聊使用默认工作区。`/new` 会在当前工作区开启新会话。
+选择按渠道账号、私聊及发送者保存。DSH 重启后，下一条提问会恢复原会话并重新安装工具权限。每个工作区保留独立的会话、记忆和文件范围。群聊使用默认工作区。`/new` 会在当前工作区开启新会话。
 
 主人选好工作区后，可以在私聊中请 DSH 查找项目目录或代码。DSH 可用 `list_workspace_files` 列目录，用 `search_workspace_files` 按文件路径或正文关键词查找，再用 `read_workspace_file` 核对上下文。正文命中带相对路径和从 1 开始的行号。三个工具都遵守项目及子目录的 `.gitignore`，并跳过隐藏项、依赖目录和符号链接。
 

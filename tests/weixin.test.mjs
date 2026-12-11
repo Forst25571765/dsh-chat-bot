@@ -175,13 +175,14 @@ test('微信本机存储按账号隔离凭据与游标，文件为私有权限�
   assert.throws(() => store.loadCursor('bot@im.bot'), { code: 'WEIXIN_CURSOR' })
 })
 
-test('微信令牌依次查找本地凭据与环境变量，缺失时报错且不泄露令牌', t => {
+test('微信令牌依次查找环境变量与本地凭据（环境变量优先覆盖），缺失时报错且不泄露令牌', t => {
   const directory = mkdtempSync(join(tmpdir(), 'weixin-token-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const store = new WeixinLocalStore(directory)
   store.saveCredentials(credentials)
   store.saveCredentials({ ...credentials, botId: 'ref-name', botToken: 'token-by-ref' })
   const env = { WX_TOKEN: 'env-token' }
+  assert.equal(resolveWeixinToken({ botId: 'bot@im.bot', tokenRef: 'WX_TOKEN' }, store, env), 'env-token')
   assert.equal(resolveWeixinToken({ botId: 'bot@im.bot', tokenRef: 'ref-name' }, store, env), 'token-by-ref')
   assert.equal(resolveWeixinToken({ botId: 'bot@im.bot', tokenRef: 'missing-ref' }, store, env), 'secret-bot-token')
   assert.equal(resolveWeixinToken({ botId: 'unknown', tokenRef: 'WX_TOKEN' }, store, env), 'env-token')
@@ -225,7 +226,7 @@ test('getUpdates 携带鉴权头与游标，只收用户文字，空游标时沿
     json({ ret: 0, msgs: [] }))
   const api = new IlinkApi({ baseURL: 'https://ilink.example.invalid', token: 'secret-bot-token', fetch })
   const first = await api.getUpdates('old-cursor', signal())
-  assert.deepEqual(first, { nextCursor: 'next-cursor', longpollTimeoutMs: 30000, messages: [
+  assert.deepEqual(first, { nextCursor: 'next-cursor', messages: [
     { senderId: 'alice@im.wechat', contextToken: 'ctx-1', messageId: '7', text: '第一行\n第二行', receivedAt: 1_700_000_000_000 }] })
   const [call] = fetch.calls
   assert.equal(call.method, 'POST')
@@ -698,12 +699,13 @@ function encryptAes128Ecb(plain, key) {
   return Buffer.concat([cipher.update(plain), cipher.final()])
 }
 
-test('extractInboundMessage 支持语音转写与引用消息，但不改写斜杠命令与确认口令', () => {
+test('extractInboundMessage 分离正文、语音转写与 quotedText，不在协议层拼接引用前缀', () => {
   const voice = extractInboundMessage({
     message_type: 1, from_user_id: 'alice', message_id: 101, context_token: 'ctx-v',
     item_list: [{ type: 3, voice_item: { text: '帮我看看这个报错' } }],
   })
   assert.equal(voice.text, '帮我看看这个报错')
+  assert.equal(voice.quotedText, undefined)
 
   const quotedText = extractInboundMessage({
     message_type: 1, from_user_id: 'alice', message_id: 102, context_token: 'ctx-q1',
@@ -712,7 +714,8 @@ test('extractInboundMessage 支持语音转写与引用消息，但不改写斜�
       ref_msg: { message_item: { type: 1, text_item: { text: 'TypeError: x is undefined' } } },
     }],
   })
-  assert.equal(quotedText.text, '[引用消息]\nTypeError: x is undefined\n\n这是什么原因？')
+  assert.equal(quotedText.text, '这是什么原因？')
+  assert.equal(quotedText.quotedText, 'TypeError: x is undefined')
 
   const quotedVoiceAndTitle = extractInboundMessage({
     message_type: 1, from_user_id: 'alice', message_id: 103, context_token: 'ctx-q2',
@@ -721,21 +724,15 @@ test('extractInboundMessage 支持语音转写与引用消息，但不改写斜�
       ref_msg: { message_item: { type: 3, voice_item: { text: '周四下午提交报告' } } },
     }],
   })
-  assert.equal(quotedVoiceAndTitle.text, '[引用消息]\n周四下午提交报告\n\n总结一下')
+  assert.equal(quotedVoiceAndTitle.text, '总结一下')
+  assert.equal(quotedVoiceAndTitle.quotedText, '周四下午提交报告')
 
   const quotedTitleOnly = extractInboundMessage({
     message_type: 1, from_user_id: 'alice', message_id: 104, context_token: 'ctx-q3',
     item_list: [{ type: 1, text_item: { text: '补充说明' }, ref_msg: { title: '历史摘要标题' } }],
   })
-  assert.equal(quotedTitleOnly.text, '[引用消息]\n历史摘要标题\n\n补充说明')
-
-  for (const cmd of ['/status', '\\new', '确认', '取消']) {
-    const parsed = extractInboundMessage({
-      message_type: 1, from_user_id: 'alice', message_id: 'cmd-' + cmd, context_token: 'ctx-c',
-      item_list: [{ type: 1, text_item: { text: cmd }, ref_msg: { title: '旧消息' } }],
-    })
-    assert.equal(parsed.text, cmd)
-  }
+  assert.equal(quotedTitleOnly.text, '补充说明')
+  assert.equal(quotedTitleOnly.quotedText, '历史摘要标题')
 })
 
 test('parseAesKey 兼容三种密钥格式，downloadWeixinMedia 支持加密下载、明文兜底与域名校验', async () => {
@@ -883,4 +880,149 @@ test('微信加密图片、文档与引用文件在鉴权后才下载解密并�
     controller.abort()
     await running
   }
+})
+
+// ---- 以下为 code-review 回归测试 ----
+
+test('canReply 取消时不标 expired，REPLY_MISMATCH 标 blocked', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'weixin-canreply-abort-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const store = new BotStore(join(dir, 'state.sqlite'))
+  t.after(() => store.close())
+  const client = new ClawBotWeixinClient({
+    botId: 'wx-app',
+    api: { async getUpdates() { return { messages: [], nextCursor: '' } }, async sendMessage() {}, async getConfig() { return {} }, async sendTyping() {} },
+    now: () => 10_000,
+  })
+  const adapter = new WeixinAdapter({ botId: 'wx-app', baseURL: 'https://ilink.example.invalid', tokenRef: 'wx-app' }, client, { contexts: store })
+  let address
+  const listenController = new AbortController()
+  const listening = adapter.listen(async d => { address = d.replyAddress }, listenController.signal)
+  // 直接通过 adapter.delivery 构造或通过 client 模拟太重，改为创建 bot.delivery 测试 canSend
+  listenController.abort()
+  await listening
+
+  const host = new ControlledHost()
+  const gateway = new DshHostGateway(host, host.workspaces, store, { host })
+  const bot = createBot({
+    config: { workspaceId: 'w1', groupSessionMode: 'shared', timeoutMs: 10_000, recoveryIntervalMs: 5_000 },
+    store, gateway, log: { info() {}, warn() {}, error() {} },
+    channels: [{ platform: 'weixin', accountId: 'wx-app', adapter, authorization: {
+      platform: 'weixin', accountId: 'wx-app', ownerUserId: 'alice', allowedUserIds: ['alice'], allowedGroupIds: [], publicChat: false,
+    } }],
+  })
+  const message = { platform: 'weixin', botId: 'wx-app', chatType: 'direct', chatId: 'alice', senderId: 'alice', messageId: 'm-abort', text: 'hi' }
+  store.putReplyContext({ id: 'weixin-ctx-ref', platform: 'weixin', accountId: 'wx-app', chatId: 'alice', messageId: 'm-abort',
+    receivedAt: 10_000, data: JSON.stringify({ userId: 'alice', contextToken: 'ctx-1', receivedAt: 10_000 }) })
+  const addr = { platform: 'weixin', botId: 'wx-app', chatType: 'direct', chatId: 'alice', messageId: 'm-abort', receivedAt: 10_000, version: 1, contextRef: 'weixin-ctx-ref' }
+  const outbox = store.enqueueOutbox({ id: 'o-abort', routeKey: bot.router.keyFor(message), message, address: addr, kind: 'result', text: 'ok', state: 'ready' })
+  bot.channels.ready('weixin', 'wx-app')
+
+  const aborted = new AbortController()
+  aborted.abort()
+  assert.equal(await bot.application.delivery.canSend(outbox, false, aborted.signal), false)
+  assert.equal(store.getOutbox('o-abort').state, 'ready')
+
+  const mismatch = store.enqueueOutbox({ id: 'o-mismatch', routeKey: bot.router.keyFor(message), message,
+    address: { ...addr, contextRef: 'missing-ref' }, kind: 'result', text: 'ok', state: 'ready' })
+  assert.equal(await bot.application.delivery.canSend(mismatch, false, new AbortController().signal), false)
+  assert.equal(store.getOutbox('o-mismatch').state, 'blocked')
+})
+
+test('listen 在批次中途取消时不推进游标', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'weixin-cursor-abort-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const store = new WeixinLocalStore(dir)
+  store.saveCursor('wx-app', 'cursor-old')
+  const controller = new AbortController()
+  let nowCalls = 0
+  const client = new ClawBotWeixinClient({
+    botId: 'wx-app', store,
+    now: () => {
+      if (++nowCalls === 1) controller.abort()
+      return Date.now()
+    },
+    api: {
+      async getUpdates() {
+        return {
+          nextCursor: 'cursor-new',
+          messages: [
+            { senderId: 'alice', contextToken: 'c1', messageId: '1', text: 'first', receivedAt: Date.now() },
+            { senderId: 'alice', contextToken: 'c2', messageId: '2', text: 'second', receivedAt: Date.now() },
+          ],
+        }
+      },
+      async sendMessage() {}, async getConfig() { return {} }, async sendTyping() {},
+    },
+  })
+  const delivered = []
+  await client.listen(async msg => { delivered.push(msg.messageId) }, controller.signal)
+  assert.equal(delivered.length, 1)
+  assert.equal(store.loadCursor('wx-app'), 'cursor-old')
+})
+
+test('引用消息在核心按自定义命令前缀正确分发，普通文本才注入 [引用消息] 到模型输入', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'weixin-quote-core-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sent = []
+  const queue = [
+    { message_type: 1, from_user_id: 'alice', message_id: 'q-cmd', context_token: 'c1', create_time_ms: Date.now(),
+      item_list: [{ type: 1, text_item: { text: '!help' }, ref_msg: { message_item: { type: 1, text_item: { text: '旧消息' } } } }] },
+    { message_type: 1, from_user_id: 'alice', message_id: 'q-chat', context_token: 'c2', create_time_ms: Date.now(),
+      item_list: [{ type: 1, text_item: { text: '解释一下' }, ref_msg: { message_item: { type: 1, text_item: { text: '报错原文' } } } }] },
+  ]
+  let wake = deferred()
+  const api = new IlinkApi({ token: 'tok', fetch: async (url, init) => {
+    const endpoint = new URL(String(url)).pathname
+    if (endpoint === '/ilink/bot/getupdates') {
+      while (!queue.length) {
+        if (init.signal.aborted) throw init.signal.reason
+        await Promise.race([wake.promise, new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))])
+      }
+      return json({ ret: 0, get_updates_buf: 'c1', msgs: queue.splice(0) })
+    }
+    if (endpoint === '/ilink/bot/sendmessage') { sent.push(JSON.parse(init.body)); return json({ ret: 0 }) }
+    return json({ ret: 0 })
+  } })
+  const client = new ClawBotWeixinClient({ botId: 'wx-app', api, readyDelayMs: 5 })
+  const store = new BotStore(join(dir, 'state.sqlite'))
+  const controller = new AbortController()
+  const host = new ControlledHost()
+  host.onTurn = async () => ({ text: '已解释' })
+  const bridge = new HostInteractions(host, store, controller.signal, 10_000, () => true, () => false)
+  const integration = { host, interactions: bridge }
+  const gateway = new DshHostGateway(host, host.workspaces, store, integration)
+  const adapter = new WeixinAdapter({ botId: 'wx-app', baseURL: 'https://ilink.example.invalid', tokenRef: 'wx-app' }, client, { contexts: store })
+  const bot = createBot({
+    config: { workspaceId: 'w1', groupSessionMode: 'shared', timeoutMs: 10_000, recoveryIntervalMs: 5_000, commandPrefixes: ['!'] },
+    store, gateway, log: { info() {}, warn() {}, error() {} },
+    channels: [{ platform: 'weixin', accountId: 'wx-app', adapter, authorization: {
+      platform: 'weixin', accountId: 'wx-app', ownerUserId: 'alice', allowedUserIds: ['alice'], allowedGroupIds: [], publicChat: false,
+    } }],
+  })
+  const access = integration.access = new HostAccess(host, store, bot.auth)
+  t.after(() => { access.close(); bridge.close(); store.close() })
+  const running = bot.run(controller.signal)
+  try {
+    await until(() => sent.length === 2)
+    assert.equal(host.prompts.length, 1)
+    assert.equal(host.prompts[0].content.at(-1).text, '[引用消息]\n报错原文\n\n解释一下')
+    assert.ok(sent.some(item => /!new/.test(item.msg.item_list[0].text_item.text)))
+  } finally {
+    controller.abort()
+    await running
+  }
+})
+
+test('CDN 下载拒绝 HTTP 降级与非默认端口，非法 aesKey 在发起请求前即拒绝', async () => {
+  let fetchCalls = 0
+  const mediaFetch = async () => { fetchCalls++; return new Response(Buffer.from('x'), { status: 200 }) }
+  const consume = async iter => { for await (const _ of iter) { /* drain */ } }
+  await assert.rejects(consume(downloadWeixinMedia({ fullUrl: 'http://novac2c.cdn.weixin.qq.com/c2c/a' }, { fetch: mediaFetch, signal: signal() })),
+    { code: 'WEIXIN_MEDIA_URL' })
+  await assert.rejects(consume(downloadWeixinMedia({ fullUrl: 'https://novac2c.cdn.weixin.qq.com:8443/c2c/a' }, { fetch: mediaFetch, signal: signal() })),
+    { code: 'WEIXIN_MEDIA_URL' })
+  await assert.rejects(consume(downloadWeixinMedia({ encryptQueryParam: 'p', aesKey: 'bad-key' }, { fetch: mediaFetch, signal: signal() })),
+    { code: 'WEIXIN_MEDIA_KEY' })
+  assert.equal(fetchCalls, 0)
 })

@@ -22,8 +22,8 @@ export interface BotApplicationOptions extends Omit<ServiceDependencies, 'comman
 
 function sameMessage(left: ChatMessage, right: ChatMessage): boolean {
   return requestIdFor(left) === requestIdFor(right) && left.senderId === right.senderId && left.text === right.text
-    && left.replyToMessageId === right.replyToMessageId && left.quotedReplyId === right.quotedReplyId
-    && sameFileRefs(left.attachments, right.attachments)
+    && left.quotedText === right.quotedText && left.replyToMessageId === right.replyToMessageId
+    && left.quotedReplyId === right.quotedReplyId && sameFileRefs(left.attachments, right.attachments)
 }
 
 function defaultAttachmentQuestion(files: readonly IncomingAttachment[] = []): string {
@@ -161,8 +161,12 @@ export class BotApplication {
     const workspaceId = originalWorkspace ?? router.currentWorkspace(message)
     if (!router.workspaceAllowed(message, workspaceId)) throw new BotError('WORKSPACE_SCOPE', '原附件的工作区已不在当前授权范围内。')
     return store.transaction(() => {
-      const event = store.admitEvent({ id, message, kind: 'task', workspaceId, inputText: !inputText.trim()
-        && (incoming.length || message.attachments?.length || message.replyToMessageId) ? defaultAttachmentQuestion(incoming) : inputText })
+      const baseText = !inputText.trim()
+        && (incoming.length || message.attachments?.length || message.replyToMessageId) ? defaultAttachmentQuestion(incoming) : inputText
+      const effectiveInput = message.quotedText
+        ? (baseText.trim() ? `[引用消息]\n${message.quotedText}\n\n${baseText}` : `[引用消息]\n${message.quotedText}`)
+        : baseText
+      const event = store.admitEvent({ id, message, kind: 'task', workspaceId, inputText: effectiveInput })
       if (!sameMessage(event.message, message)) throw new BotError('EVENT_CONFLICT', '消息标识与原请求不一致，已拒绝处理。')
       if (event.kind === 'task' && event.message.attachments?.length && message.platform === 'qq') {
         const sources = ['id:' + message.messageId]

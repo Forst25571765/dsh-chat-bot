@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { BotError } from '../../core/errors.js'
 import { errorLabel, type Log } from '../../core/ports/logging.js'
-import { IlinkApi } from './ilink.js'
+import { IlinkApi, TYPING_CANCEL, TYPING_START } from './ilink.js'
 import { toIncomingAttachments } from './media.js'
 import { defaultWeixinStoreDir, resolveWeixinToken, WeixinLocalStore } from './store.js'
 import type { WeixinClient, WeixinConfig, WeixinReplyTarget, WeixinTextMessage } from './types.js'
@@ -107,7 +107,8 @@ export class ClawBotWeixinClient implements WeixinClient {
   }
 
   canReply(target: WeixinReplyTarget, signal: AbortSignal): boolean {
-    return !signal.aborted && this.resolveContextToken(target) !== undefined
+    signal.throwIfAborted()
+    return this.resolveContextToken(target) !== undefined
   }
 
   async listen(receive: (message: WeixinTextMessage) => Promise<void>, signal: AbortSignal, ready?: () => void): Promise<void> {
@@ -144,6 +145,7 @@ export class ClawBotWeixinClient implements WeixinClient {
               ? true as const : undefined
             const event: WeixinTextMessage = {
               senderId: message.senderId, messageId: message.messageId, text: message.text, receivedAt,
+              ...(message.quotedText ? { quotedText: message.quotedText } : {}),
               ...(incomingFiles ? { incomingFiles } : {}),
               ...(incomingFilesFromQuote ? { incomingFilesFromQuote } : {}),
               replyTarget: { userId: message.senderId, contextToken: message.contextToken, receivedAt },
@@ -153,7 +155,7 @@ export class ClawBotWeixinClient implements WeixinClient {
             void operation.catch(error => this.log?.error('微信入站消息处理失败：' + errorLabel(error)))
               .finally(() => pending.delete(operation))
           }
-          if (update.nextCursor && update.nextCursor !== cursor) {
+          if (!signal.aborted && update.nextCursor && update.nextCursor !== cursor) {
             cursor = update.nextCursor
             this.store?.saveCursor(this.botId, cursor)
           }
@@ -215,7 +217,7 @@ export class ClawBotWeixinClient implements WeixinClient {
     const sendCancel = () => {
       if (!typingSent || cancelSent || !ticket) return
       cancelSent = true
-      void this.api.sendTyping(target.userId, ticket, 2, AbortSignal.timeout(3000))
+      void this.api.sendTyping(target.userId, ticket, TYPING_CANCEL, AbortSignal.timeout(3000))
         .catch(error => this.log?.warn('微信取消输入态失败：' + errorLabel(error)))
     }
     const stop = () => {
@@ -239,7 +241,7 @@ export class ClawBotWeixinClient implements WeixinClient {
         ticket = await this.typingTicket(target.userId, target.contextToken, combined)
         if (!ticket || stopped || signal.aborted) return
         while (!stopped && !signal.aborted) {
-          await this.api.sendTyping(target.userId, ticket, 1, combined)
+          await this.api.sendTyping(target.userId, ticket, TYPING_START, combined)
           typingSent = true
           await this.sleep(this.typingRefreshMs, combined)
         }

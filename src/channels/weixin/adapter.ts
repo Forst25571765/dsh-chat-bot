@@ -27,13 +27,10 @@ export class WeixinAdapter implements ChannelAdapter {
     this.replyPolicy = weixinReplyPolicy(dynamicLiveness ? undefined : options.recoveryTtlMs)
     if (options.contexts && (options.recoveryTtlMs !== undefined || client.canReply)) {
       this.canReply = async (address, signal) => {
-        try {
-          const { target, expired } = this.resolveStoredTarget(address, dynamicLiveness)
-          if (expired) return false
-          return client.canReply ? Boolean(await client.canReply(target, signal)) : true
-        } catch {
-          return false
-        }
+        signal.throwIfAborted()
+        const { target, expired } = this.resolveStoredTarget(address, dynamicLiveness)
+        if (expired) return false
+        return client.canReply ? Boolean(await client.canReply(target, signal)) : true
       }
       this.restore = address => async text => {
         const { target, expired } = this.resolveStoredTarget(address, dynamicLiveness)
@@ -111,7 +108,8 @@ export class WeixinAdapter implements ChannelAdapter {
 
   private delivery(event: WeixinTextMessage, signal: AbortSignal): { readonly delivery: Delivery; readonly target: WeixinReplyTarget } | undefined {
     const text = event.text?.trim()
-    if ((!text && !event.attachments?.length && !event.incomingFiles?.length) || !event.messageId || !event.senderId || event.senderId !== event.replyTarget?.userId || !event.replyTarget.contextToken) return
+    const quotedText = event.quotedText?.trim()
+    if ((!text && !quotedText && !event.attachments?.length && !event.incomingFiles?.length) || !event.messageId || !event.senderId || event.senderId !== event.replyTarget?.userId || !event.replyTarget.contextToken) return
     if (event.receivedAt !== undefined && (!Number.isFinite(event.receivedAt) || event.receivedAt < 0)) return
     const receivedAt = Math.min(event.receivedAt ?? Date.now(), Date.now())
     const localDeadline = this.client.canReply || this.options.recoveryTtlMs === undefined ? undefined : receivedAt + this.options.recoveryTtlMs
@@ -129,7 +127,9 @@ export class WeixinAdapter implements ChannelAdapter {
         ...(event.incomingFiles?.length ? { incomingFiles: event.incomingFiles } : {}),
         ...(event.incomingFilesFromQuote ? { incomingFilesFromQuote: true } : {}),
         message: { platform: 'weixin', botId: this.config.botId, chatType: 'direct', chatId: target.userId,
-          senderId: event.senderId, messageId: event.messageId, text: text ?? '', ...(event.attachments?.length ? { attachments: event.attachments.map(file => ({ id: file.id })) } : {}) },
+          senderId: event.senderId, messageId: event.messageId, text: text ?? '',
+          ...(quotedText ? { quotedText } : {}),
+          ...(event.attachments?.length ? { attachments: event.attachments.map(file => ({ id: file.id })) } : {}) },
         replyAddress,
         reply: async value => { await this.client.sendText(target, value, signal) },
       },

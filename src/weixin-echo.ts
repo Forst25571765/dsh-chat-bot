@@ -8,17 +8,10 @@ import { createClawBotWeixinClient, DEFAULT_WEIXIN_CONTEXT_TTL_MS } from './chan
 import { createWeixinAdapter } from './channels/weixin/adapter.js'
 import { defaultWeixinStoreDir, WeixinLocalStore } from './channels/weixin/store.js'
 
-function parsePositiveInt(raw: string | undefined, fallback: number, name: string): number {
+function parseIntEnv(raw: string | undefined, fallback: number, min: number, name: string): number {
   if (!raw?.trim()) return fallback
   const value = Number(raw.trim())
-  if (!Number.isSafeInteger(value) || value <= 0) throw new BotError('CONFIG', `请将 ${name} 设置为正整数。`)
-  return value
-}
-
-function parseNonNegativeInt(raw: string | undefined, fallback: number, name: string): number {
-  if (!raw?.trim()) return fallback
-  const value = Number(raw.trim())
-  if (!Number.isSafeInteger(value) || value < 0) throw new BotError('CONFIG', `请将 ${name} 设置为非负整数。`)
+  if (!Number.isSafeInteger(value) || value < min) throw new BotError('CONFIG', `请将 ${name} 设置为不小于 ${min} 的整数。`)
   return value
 }
 
@@ -37,8 +30,8 @@ try {
   }
   const baseURL = process.env.WEIXIN_BOT_BASE_URL?.trim() || saved?.baseURL || DEFAULT_ILINK_BASE_URL
   const tokenRef = process.env.WEIXIN_BOT_TOKEN_REF?.trim() || botId
-  const contextTtlMs = parsePositiveInt(process.env.WEIXIN_REPLY_TTL_MS, DEFAULT_WEIXIN_CONTEXT_TTL_MS, 'WEIXIN_REPLY_TTL_MS')
-  const echoDelayMs = parseNonNegativeInt(process.env.WEIXIN_ECHO_DELAY_MS, 0, 'WEIXIN_ECHO_DELAY_MS')
+  const contextTtlMs = parseIntEnv(process.env.WEIXIN_REPLY_TTL_MS, DEFAULT_WEIXIN_CONTEXT_TTL_MS, 1, 'WEIXIN_REPLY_TTL_MS')
+  const echoDelayMs = parseIntEnv(process.env.WEIXIN_ECHO_DELAY_MS, 0, 0, 'WEIXIN_ECHO_DELAY_MS')
   const client = createClawBotWeixinClient(
     { botId, baseURL, tokenRef },
     { store, cdnBaseURL: process.env.WEIXIN_CDN_BASE_URL, contextTtlMs, debugProtocol: process.env.WEIXIN_DEBUG_PROTOCOL === '1', log: console },

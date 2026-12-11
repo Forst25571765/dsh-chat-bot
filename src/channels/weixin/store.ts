@@ -101,19 +101,20 @@ export class WeixinLocalStore {
 
 /** 与 runtime/config.ts 相同的数据目录规则，微信私有文件放在其 weixin 子目录。 */
 export function defaultWeixinStoreDir(env: NodeJS.ProcessEnv = process.env): string {
+  const value = (key: string) => env[key] ?? env[key.replace(/^CHAT_BOT_/, 'DSH_BOT_')]
   const expand = (path: string) => path === '~' ? homedir() : /^~[/\\]/.test(path) ? join(homedir(), path.slice(2)) : path
   const dshHome = expand(env.DSH_HOME?.trim() || join(homedir(), '.dsh'))
-  const dataDir = expand(env.CHAT_BOT_DATA_DIR?.trim() || env.DSH_BOT_DATA_DIR?.trim() || join(dshHome, 'plugins', 'dsh-chat-bot'))
+  const dataDir = expand(value('CHAT_BOT_DATA_DIR')?.trim() || join(dshHome, 'plugins', 'dsh-chat-bot'))
   if (!isAbsolute(dataDir)) throw new BotError('CONFIG', '请为 CHAT_BOT_DATA_DIR 使用绝对路径。')
   return join(dataDir, 'weixin')
 }
 
-/** 令牌查找顺序：本地凭据（按 tokenRef、再按 botId），最后是以 tokenRef 命名的环境变量。 */
+/** 令牌查找顺序：以 tokenRef 命名的环境变量优先（覆盖本地文件），其次按 tokenRef 或 botId 查本地凭据。 */
 export function resolveWeixinToken(config: Pick<WeixinConfig, 'botId' | 'tokenRef'>,
   store?: Pick<WeixinLocalStore, 'loadCredentials'>, env: NodeJS.ProcessEnv = process.env): string {
-  const token = (config.tokenRef ? store?.loadCredentials(config.tokenRef)?.botToken : undefined)
-    ?? store?.loadCredentials(config.botId)?.botToken
-    ?? (config.tokenRef ? env[config.tokenRef]?.trim() : undefined)
+  const token = (config.tokenRef ? env[config.tokenRef]?.trim() : undefined)
+    || (config.tokenRef ? store?.loadCredentials(config.tokenRef)?.botToken : undefined)
+    || store?.loadCredentials(config.botId)?.botToken
   if (!token) throw new BotError('WEIXIN_TOKEN', '未找到微信 Bot 凭据，请先运行 npm run weixin:login 扫码登录，或配置对应环境变量。')
   return token
 }

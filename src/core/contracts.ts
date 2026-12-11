@@ -17,6 +17,8 @@ export interface ChatMessage {
   /** 本条入站消息的 QQ 索引，用于后续准确定位原附件。 */
   readonly messageIndex?: string
   readonly text: string
+  /** 被引用消息的纯文本摘要，由核心在任务入队时并入模型输入，不干扰命令与确认解析。 */
+  readonly quotedText?: string
   readonly attachments?: readonly FileRef[]
 }
 

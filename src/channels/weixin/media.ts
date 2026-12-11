@@ -50,8 +50,7 @@ export async function* decryptAes128EcbStream(
   }
 }
 
-function isAllowedHost(hostname: string, extraHost?: string): boolean {
-  if (extraHost && hostname === extraHost) return true
+function isAllowedHost(hostname: string): boolean {
   return cdnDomains.some(domain => hostname === domain || hostname.endsWith('.' + domain))
 }
 
@@ -61,9 +60,13 @@ export function resolveCdnDownloadUrl(
   base?: URL,
 ): URL {
   const normalizedBase = normalizeBaseUrl(cdnBaseURL)
-  const cdnHost = new URL(normalizedBase).hostname
+  const configuredBase = new URL(normalizedBase)
   const validate = (url: URL): URL => {
-    if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password || !isAllowedHost(url.hostname, cdnHost)) {
+    if (url.username || url.password) {
+      throw new BotError('WEIXIN_MEDIA_URL', '微信附件下载地址不受信任。')
+    }
+    if (url.origin === configuredBase.origin) return url
+    if (url.protocol !== 'https:' || url.port || !isAllowedHost(url.hostname)) {
       throw new BotError('WEIXIN_MEDIA_URL', '微信附件下载地址不受信任。')
     }
     return url
@@ -86,10 +89,11 @@ export async function* downloadWeixinMedia(
   media: { readonly fullUrl?: string; readonly encryptQueryParam?: string; readonly aesKey?: string },
   options: { readonly cdnBaseURL?: string; readonly fetch?: typeof fetch; readonly signal: AbortSignal },
 ): AsyncGenerator<Uint8Array> {
+  const key = media.aesKey ? parseAesKey(media.aesKey) : undefined
   const send = options.fetch ?? fetch
   const cdnBaseURL = options.cdnBaseURL ?? DEFAULT_ILINK_CDN_BASE_URL
   let url = resolveCdnDownloadUrl(media, cdnBaseURL)
-  let body: AsyncIterable<Uint8Array> | undefined
+  let body: ReadableStream<Uint8Array> | undefined
   try {
     for (let redirects = 0; redirects <= 3; redirects++) {
       const response = await send(url, {
@@ -114,11 +118,20 @@ export async function* downloadWeixinMedia(
     throw new BotError('WEIXIN_MEDIA_DOWNLOAD', '微信附件下载失败或链接已过期，请重新发送原文件。')
   }
   if (!body) throw new BotError('WEIXIN_MEDIA_DOWNLOAD', '微信附件下载重定向次数过多。')
-  if (media.aesKey) {
-    const key = parseAesKey(media.aesKey)
-    yield* decryptAes128EcbStream(body, key, options.signal)
-  } else {
-    yield* body
+  try {
+    if (key) {
+      yield* decryptAes128EcbStream(body, key, options.signal)
+    } else {
+      for await (const chunk of body) {
+        options.signal.throwIfAborted()
+        yield chunk
+      }
+    }
+  } catch (error) {
+    await body.cancel().catch(() => undefined)
+    options.signal.throwIfAborted()
+    if (error instanceof BotError) throw error
+    throw new BotError('WEIXIN_MEDIA_DOWNLOAD', '微信附件读取失败，请重新发送原文件。')
   }
 }
 
