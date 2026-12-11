@@ -9,7 +9,9 @@ import { FakeChannel, until } from './support/bot-runtime.mjs'
 import { ControlledHost } from './support/controlled-host.mjs'
 import { qqReplyPolicy } from '../dist/channels/qq/reply.js'
 
-async function setup(t, { permissions, timeout = 5000 } = {}) {
+const taskTimeoutMs = 60_000
+
+async function setup(t, { permissions, interactionTimeoutMs = taskTimeoutMs } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'qq-edit-'))
   const root = join(dir, 'project')
   mkdirSync(root)
@@ -42,9 +44,10 @@ async function setup(t, { permissions, timeout = 5000 } = {}) {
   const registry = new Map()
   host.tools.register = (tool, options) => { registry.set(tool.name, { tool, options }); return () => registry.delete(tool.name) }
   const qq = new FakeChannel('qq', 'test')
+  qq.replyPolicy.ttlMs = 90_000
   const controller = new AbortController()
   const running = startDshBot({ workspaceId: 'main', workspaceIds: ['project'], groupSessionMode: 'shared', dataDir: join(dir, 'state'),
-    recoveryIntervalMs: 20, timeoutMs: 5000, interactionTimeoutMs: timeout }, [{ ...qq.identity, ownerUserId: 'alice', adminUserIds: ['carol'],
+    recoveryIntervalMs: 20, timeoutMs: taskTimeoutMs, interactionTimeoutMs }, [{ ...qq.identity, ownerUserId: 'alice', adminUserIds: ['carol'],
     allowedUserIds: ['bob'], allowedGroupIds: ['class'], permissions }], host, controller.signal, { info() {}, warn() {}, error() {} },
   { factories: { qq: () => qq } })
   t.after(async () => { controller.abort(); await running; rmSync(dir, { recursive: true, force: true }) })
@@ -69,24 +72,32 @@ async function setup(t, { permissions, timeout = 5000 } = {}) {
     await qq.publish({ text, messageId, ...scope })
     return qq.sent.find(reply => reply.messageId === (scope.messageId ?? messageId))?.text
   }
+  async function waitForReply(messageId, text) {
+    try {
+      await until(() => qq.sent.some(reply => reply.messageId === messageId && reply.text.includes(text)), taskTimeoutMs)
+    } catch (error) {
+      throw new Error(`未收到消息 ${messageId} 的「${text}」回复`, { cause: error })
+    }
+  }
   await send('/ws use project')
-  return { dir, root, path, host, qq, args, writes, send }
+  return { dir, root, path, host, qq, args, writes, send, waitForReply }
 }
 
 test('原 QQ 私聊确认后调用 DSH 版本保护写入，取消与重复投递不会写入', async t => {
-  const { path, qq, send, writes, args } = await setup(t)
+  const { path, send, writes, args, waitForReply } = await setup(t)
   const original = '\uFEFF开头\r\n旧说明\r\n保留\n'
   writeFileSync(path, original)
   assert.match(await send('编辑'), /notes\.txt 第 2 行\n- 旧说明\n\+ 新说明/)
   assert.equal(readFileSync(path, 'utf8'), original)
   assert.match(await send('确认', { senderId: 'carol', chatId: 'carol' }), /普通提问/)
   assert.equal(writes.length, 0)
-  assert.match(await send('取消'), /回答已提交|取消/)
-  await until(() => qq.sent.some(reply => reply.text.includes('已取消修改')))
+  assert.match(await send('取消', { messageId: 'cancel-first-edit' }), /取消/)
+  await waitForReply('cancel-first-edit', '已取消修改 notes.txt')
   assert.equal(writes.length, 0)
   assert.match(await send('编辑'), /回复「确认」/)
   await send('确认', { messageId: 'once' })
-  await until(() => writes.length === 1)
+  await waitForReply('once', '已写入 notes.txt')
+  assert.equal(writes.length, 1)
   assert.equal(readFileSync(path, 'utf8'), original.replace('旧说明', '新说明'))
   await send('确认', { messageId: 'once' })
   assert.equal(writes.length, 1)
@@ -94,21 +105,19 @@ test('原 QQ 私聊确认后调用 DSH 版本保护写入，取消与重复投�
   args.newText = '空文件的第一行\n'
   writeFileSync(path, '')
   assert.match(await send('编辑'), /空文件的第一行/)
-  await send('确认')
-  await until(() => writes.length === 2)
+  await send('确认', { messageId: 'confirm-empty-file' })
+  await waitForReply('confirm-empty-file', '已写入 notes.txt')
+  assert.equal(writes.length, 2)
   assert.equal(readFileSync(path, 'utf8'), '空文件的第一行\n')
 })
 
-test('预览后文件变化、过期及越界目标均不会执行替换', async t => {
-  const { dir, root, path, args, qq, send, writes } = await setup(t, { timeout: 350 })
+test('预览后文件变化及越界目标均不会执行替换', async t => {
+  const { dir, root, path, args, send, writes, waitForReply } = await setup(t)
   assert.match(await send('编辑'), /旧说明/)
   writeFileSync(path, '桌面修改\n旧说明\n')
-  await send('确认')
-  await until(() => qq.sent.some(item => item.text.includes('发生变化')))
+  await send('确认', { messageId: 'confirm-stale-edit' })
+  await waitForReply('confirm-stale-edit', '发生变化')
   assert.equal(readFileSync(path, 'utf8'), '桌面修改\n旧说明\n')
-  assert.match(await send('编辑'), /回复「确认」/)
-  await until(() => qq.sent.some(item => item.text.includes('过期或取消')))
-  await send('确认')
   writeFileSync(join(root, '.gitignore'), 'local.txt\n')
   writeFileSync(join(root, 'local.txt'), '旧说明')
   writeFileSync(join(dir, 'other.txt'), '旧说明')
@@ -120,8 +129,25 @@ test('预览后文件变化、过期及越界目标均不会执行替换', async
   assert.equal(writes.length, 0)
 })
 
+test('工作区编辑预览过期后确认不会写入文件', { timeout: taskTimeoutMs }, async t => {
+  const interactionTimeoutMs = 350
+  const clock = t.mock.timers
+  clock.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const { host, path, send, writes } = await setup(t, { interactionTimeoutMs })
+  const original = readFileSync(path, 'utf8')
+  assert.match(await send('编辑'), /回复「确认」/)
+  const edit = host.sessions.get(host.prompts.at(-1).sessionId)
+  clock.tick(interactionTimeoutMs)
+  await edit.done
+  const result = edit.events.findLast(event => event.type === 'assistant/message')
+  assert.match(result?.data.message.content[0].text ?? '', /过期或取消/)
+  await send('确认')
+  assert.equal(writes.length, 0)
+  assert.equal(readFileSync(path, 'utf8'), original)
+})
+
 test('私聊排版保留修改确认以及 /result 和 /status 中的逐字差异', async t => {
-  const { path, qq, send, args } = await setup(t)
+  const { path, qq, send, args, waitForReply } = await setup(t)
   qq.replyPolicy = qqReplyPolicy()
   args.oldText = '## **旧标题**'
   args.newText = '## **新标题**\n| A | B |\n|---|---|\n| a | b |'
@@ -130,7 +156,8 @@ test('私聊排版保留修改确认以及 /result 和 /status 中的逐字差�
   for (const prompt of ['编辑', '/result', '/status']) {
     assert.ok((await send(prompt)).includes(preview), prompt)
   }
-  await send('取消')
+  await send('取消', { messageId: 'cancel-format-preview' })
+  await waitForReply('cancel-format-preview', '已取消修改 notes.txt')
   assert.equal(readFileSync(path, 'utf8'), args.oldText)
 })
 
@@ -145,13 +172,18 @@ test('群聊、普通用户、额外管理员和只有查阅权限的主人均�
 })
 
 test('确认只对应当前私聊选定的工作区，全长预览不能展示或原文不唯一时不发起确认', async t => {
-  const { path, args, writes, send } = await setup(t)
+  const { path, args, writes, send, waitForReply } = await setup(t)
   assert.match(await send('编辑'), /回复「确认」/)
   assert.match(await send('/ws use main'), /已切换/)
   assert.match(await send('确认'), /普通提问/)
   assert.equal(writes.length, 0)
-  await send('/ws use project')
-  assert.match(await send('取消'), /取消/)
+  // 模拟切换工作区超过了旧测试的 5 秒确认窗口。
+  const now = Date.now
+  t.mock.method(Date, 'now', () => now() + 8_000)
+  assert.match(await send('/ws use project'), /已切换/)
+  assert.match(await send('取消', { messageId: 'cancel-after-workspace-switch' }), /取消/)
+  await waitForReply('cancel-after-workspace-switch', '已取消修改 notes.txt')
+  assert.equal(readFileSync(path, 'utf8'), '旧说明\n')
   writeFileSync(path, '旧说明\n旧说明\n')
   assert.match(await send('编辑'), /唯一匹配/)
   const original = { ...args }
