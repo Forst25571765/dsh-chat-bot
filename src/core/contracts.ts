@@ -17,6 +17,8 @@ export interface ChatMessage {
   /** 本条入站消息的 QQ 索引，用于后续准确定位原附件。 */
   readonly messageIndex?: string
   readonly text: string
+  /** 被引用消息的纯文本摘要，由核心在任务入队时并入模型输入，不干扰命令与确认解析。 */
+  readonly quotedText?: string
   readonly attachments?: readonly FileRef[]
 }
 
@@ -67,6 +69,7 @@ export interface ChannelAdapter {
   readonly replyPolicy?: ReplyPolicy
   /** 连接持续到 signal 取消。取消后等待正在处理的消息收尾。 */
   listen(receive: (delivery: Delivery) => Promise<void>, signal: AbortSignal, ready?: () => void): Promise<void>
+  canReply?(address: ReplyAddress, signal: AbortSignal): boolean | Promise<boolean>
   restore?(address: ReplyAddress): Delivery['reply']
   /** 可选文件发送能力；核心只传递已授权的内容句柄，不传任意 URL 或本机路径。 */
   sendFiles?(address: ReplyAddress, files: readonly FileTransfer[], signal: AbortSignal): Promise<void>

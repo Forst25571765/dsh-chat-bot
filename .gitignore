@@ -6,3 +6,5 @@ config/dsh-home.env
 config/dsh-models*.local.patch.yml
 .dsh-local/
 *.tgz
+
+dist/

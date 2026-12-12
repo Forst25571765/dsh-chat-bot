@@ -146,6 +146,22 @@ export class DeliveryService {
       store.setOutboxState(item.id, 'blocked'); return false
     }
     if (replies.available?.(item.message) === false) return false
+    if (replies.canReply) {
+      if (signal.aborted) return false
+      try {
+        const allowed = await replies.canReply(address, signal)
+        if (signal.aborted) return false
+        if (!allowed) {
+          store.setOutboxState(item.id, 'expired'); return false
+        }
+      } catch (error) {
+        if (signal.aborted) return false
+        if (error instanceof BotError && error.code === 'REPLY_MISMATCH') {
+          store.setOutboxState(item.id, 'blocked'); return false
+        }
+        return false
+      }
+    }
     return true
   }
 

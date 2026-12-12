@@ -110,7 +110,7 @@ export class HostInteractions {
     }
     if (!this.canAnswer(task)) return Promise.reject(this.unavailableInput(task))
     if (workspaceEdit && this.store.interactionsForTask(task.requestId).some(item => item.workspaceEdit)) {
-      throw new BotError('WORKSPACE_EDIT_EXISTS', '本条消息已经发起过修改，请从 QQ 发送新消息再提出下一处修改。')
+      throw new BotError('WORKSPACE_EDIT_EXISTS', '本条消息已经发起过修改，请发送新消息再提出下一处修改。')
     }
     const id = kind + '-' + randomUUID()
     const questions = request.questions

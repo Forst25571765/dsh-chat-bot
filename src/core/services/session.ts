@@ -100,7 +100,7 @@ export class SessionService {
       .filter(task => (task.session.native ? task.session.native.workspaceId : task.session.route.workspaceId) === current.id
         && auth.owns(task, message, router.taskKeyFor(message, task.session)))
       .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0)).slice(0, historyLimit)
-    const lines = ['工作区摘要：' + excerpt(current.title, 80), tasks.length ? '最近的 QQ 私聊问答' : '本私聊暂无问答记录。']
+    const lines = ['工作区摘要：' + excerpt(current.title, 80), tasks.length ? '最近的私聊问答' : '本私聊暂无问答记录。']
     for (const task of tasks) {
       const question = excerpt(task.inputText ?? task.message.text, 60) || '附件问题'
       lines.push('• ' + question + '\n  ' + answerExcerpt(task))

@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { BotRuntime } from '../core/bot.js'
 import { BotApplication } from '../core/application.js'
 import { AuthorizationService } from '../core/authorization.js'
@@ -28,7 +29,8 @@ import { DshHostGateway, type DshHostIntegration, type HostSessionController, ty
 import { HostInteractions, type HostControlContext } from '../host/interactions.js'
 import { createQqClient, QqAdapter } from '../channels/qq/index.js'
 import { qqReplyPolicy } from '../channels/qq/reply.js'
-import { createWeixinAdapter, type WeixinConfig, type WeixinClient } from '../channels/weixin/index.js'
+import { createWeixinAdapter, createClawBotWeixinClient, DEFAULT_ILINK_BASE_URL, WeixinLocalStore,
+  type WeixinConfig, type WeixinClient } from '../channels/weixin/index.js'
 import type { ChannelDeployment } from './config.js'
 
 export interface CreateBotOptions {
@@ -139,10 +141,25 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
         if (!appSecret) throw new BotError('CHANNEL_CONFIG', 'QQ 渠道缺少配置的 AppSecret。')
         adapter = new QqAdapter(deployment.accountId, await createQqClient({ appId: deployment.accountId, appSecret }), log, false,
           qqReplyPolicy(deployment.replyTtlMs))
-      } else if (deployment.platform === 'weixin' && options.weixinClientFactory) {
-        const weixin = { botId: deployment.accountId, baseURL: deployment.baseURL ?? '', tokenRef: deployment.tokenRef ?? '' }
-        adapter = createWeixinAdapter(weixin, await options.weixinClientFactory(weixin), { contexts, recoveryTtlMs: deployment.replyTtlMs, log })
-      } else throw new BotError('CHANNEL_CONFIG', '启用的渠道尚未提供客户端工厂；微信真实连接须注入所选协议的客户端。')
+      } else if (deployment.platform === 'weixin') {
+        if (options.weixinClientFactory) {
+          const weixin = { botId: deployment.accountId, baseURL: deployment.baseURL ?? '', tokenRef: deployment.tokenRef ?? '' }
+          adapter = createWeixinAdapter(weixin, await options.weixinClientFactory(weixin), { contexts, recoveryTtlMs: deployment.replyTtlMs, log })
+        } else {
+          const weixinStore = new WeixinLocalStore(join(config.dataDir, 'weixin'))
+          const saved = weixinStore.loadCredentials(deployment.accountId)
+          const weixin = {
+            botId: deployment.accountId,
+            baseURL: deployment.baseURL?.trim() || saved?.baseURL || DEFAULT_ILINK_BASE_URL,
+            tokenRef: deployment.tokenRef?.trim() || deployment.accountId,
+          }
+          const client = createClawBotWeixinClient(weixin, {
+            store: weixinStore, env, contextTtlMs: deployment.replyTtlMs,
+            debugProtocol: env.WEIXIN_DEBUG_PROTOCOL === '1', log,
+          })
+          adapter = createWeixinAdapter(weixin, client, { contexts, recoveryTtlMs: deployment.replyTtlMs, log })
+        }
+      } else throw new BotError('CHANNEL_CONFIG', '启用的渠道尚未提供客户端工厂。')
       bindings.push({ ...deployment, adapter, authorization: { ...deployment, groupSessionMode: deployment.groupSessionMode ?? config.groupSessionMode } })
     }
     interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs,
@@ -153,8 +170,8 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles)
     bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore })
     const workspaceIds = new Set(config.workspaceIds)
-    if (host.tools?.register && bindings.some(binding => binding.platform === 'qq')) workspaceIds.add(config.workspaceId)
-    const editorFs = config.workspaceIds?.some(id => id !== config.workspaceId) && bindings.some(binding => binding.platform === 'qq')
+    if (host.tools?.register && bindings.length) workspaceIds.add(config.workspaceId)
+    const editorFs = config.workspaceIds?.some(id => id !== config.workspaceId) && bindings.length > 0
       ? workspaceEditFileSystem(host) : undefined
     access = integration.access = new HostAccess(host, store, bot.auth, [...workspaceIds], Boolean(editorFs))
     if (workspaceIds.size) {

@@ -26,10 +26,12 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json",
     "start": "node --env-file-if-exists=.env dist/standalone.js",
+    "weixin:login": "node --env-file-if-exists=.env dist/weixin-login.js",
+    "weixin:echo": "node --env-file-if-exists=.env dist/weixin-echo.js",
     "test": "node --test",
     "check:host": "node scripts/check-dsh-host.mjs",
     "check": "npm run typecheck && npm run build && npm test"
   },
-  "dependencies": { "@lezer/markdown": "1.8.3", "@tencent-connect/qqbot-nodejs": "1.0.6", "ignore": "7.0.5", "pdfjs-dist": "6.5.438", "word-extractor": "1.0.4" },
-  "devDependencies": { "@lezer/common": "1.5.7", "@types/node": "24.19.4", "@types/word-extractor": "1.0.6", "typescript": "5.9.3" }
+  "dependencies": { "@lezer/markdown": "1.8.3", "@tencent-connect/qqbot-nodejs": "1.0.6", "ignore": "7.0.5", "pdfjs-dist": "6.5.438", "qrcode-terminal": "0.12.0", "word-extractor": "1.0.4" },
+  "devDependencies": { "@lezer/common": "1.5.7", "@types/node": "24.19.4", "@types/qrcode-terminal": "0.12.2", "@types/word-extractor": "1.0.6", "typescript": "5.9.3" }
 }

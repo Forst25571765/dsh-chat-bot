@@ -74,7 +74,7 @@ export function registerWorkspaceEditor(tools: TextToolRegistry, fs: HostFileSys
   access: HostAccess, workspaces: HostWorkspaceRegistry, interactions: HostInteractions, selected: (message: ChatMessage) => string) {
   return tools.register({
     name: workspaceEditTool,
-    description: '按用户要求修改当前工作区中一个已有文本文件。先读文件，传入唯一原文和替换文本。工具会直接向 QQ 发送实际差异并等待本人确认，返回结果后再报告。每条用户请求只发起一次修改。',
+    description: '按用户要求修改当前工作区中一个已有文本文件。先读文件，传入唯一原文和替换文本。工具会直接向当前私聊发送实际差异并等待本人确认，返回结果后再报告。每条用户请求只发起一次修改。',
     parameters: { type: 'object', properties: { path: { type: 'string', description: '工作区相对路径' },
       oldText: { type: 'string', description: '唯一匹配的原文，已有空文件传空串' }, newText: { type: 'string', description: '完整替换文本' } },
       required: ['path', 'oldText', 'newText'], additionalProperties: false },
@@ -89,7 +89,7 @@ export function registerWorkspaceEditor(tools: TextToolRegistry, fs: HostFileSys
         throw new BotError('WORKSPACE_PATH', '请使用所选工作区内已有公开文本文件的相对路径。')
       }
       if (typeof oldText !== 'string' || typeof newText !== 'string' || oldText.length + newText.length > 2000) {
-        throw new BotError('WORKSPACE_EDIT_PREVIEW', '请缩小本次修改，以便在 QQ 中显示完整的原文和替换文本。')
+        throw new BotError('WORKSPACE_EDIT_PREVIEW', '请缩小本次修改，以便在当前私聊中显示完整的原文和替换文本。')
       }
       const assertCurrent = () => {
         signal.throwIfAborted()
@@ -112,7 +112,7 @@ export function registerWorkspaceEditor(tools: TextToolRegistry, fs: HostFileSys
         assertCurrent()
         const prompt = '工作区 ' + (workspace.title || id) + '\n' + path + ' 第 ' + change.line + ' 行\n' + change.diff
         if (/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(prompt)) {
-          throw new BotError('WORKSPACE_EDIT_PREVIEW', '路径或文字包含无法在 QQ 预览中可靠显示的控制字符。')
+          throw new BotError('WORKSPACE_EDIT_PREVIEW', '路径或文字包含无法在聊天预览中可靠显示的控制字符。')
         }
         if (!await interactions.confirmWorkspaceEdit(agent, prompt, signal)) return '已取消修改 ' + path + '。'
         assertCurrent()

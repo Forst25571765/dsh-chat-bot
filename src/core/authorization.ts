@@ -78,8 +78,8 @@ export class AuthorizationService {
   require(message: ChatMessage, permission: string, source?: ChannelIdentity): AuthorizedContext {
     const actor = this.authorize(message, source)
     if (workspacePermissions.has(permission)) {
-      if (message.platform !== 'qq' || message.chatType !== 'direct' || !this.isOwner(message)) {
-        throw new BotError('WORKSPACE_SCOPE', '此工作区功能仅供 Bot 主人在 QQ 私聊中使用。')
+      if (message.chatType !== 'direct' || !this.isOwner(message)) {
+        throw new BotError('WORKSPACE_SCOPE', '此工作区功能仅供 Bot 主人在私聊中使用。')
       }
       const permissions = this.policy(message)!.permissions
       if (permissions && (!permissions.includes('workspace.select') || !permissions.includes(permission))) {
