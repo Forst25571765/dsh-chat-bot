@@ -101,6 +101,16 @@ function messageList(body: Record<string, unknown>): unknown[] | undefined {
   for (const key of ['msgs', 'msg_list', 'messages']) if (Array.isArray(body[key])) return body[key] as unknown[]
 }
 
+const messageIdFields = new Set(['message_id', 'msg_id', 'seq', 'client_id'])
+
+// iLink 的 message_id 是 uint64。Node 24 的 JSON.parse 提供舍入前的原始数字文本。
+function preserveMessageId(key: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value === 'number' && !Number.isSafeInteger(value) && messageIdFields.has(key)) {
+    return context?.source ?? value
+  }
+  return value
+}
+
 /** 统一校验 HTTP 状态、JSON 结构和 iLink 业务码；错误信息不含令牌和响应正文。 */
 export function checkIlinkResponse(endpoint: string, status: number, body: unknown,
   debug?: (info: IlinkDebugInfo) => void): Record<string, unknown> {
@@ -247,7 +257,7 @@ export class IlinkApi {
     })
     const raw = await response.text()
     let body: unknown
-    try { body = raw ? JSON.parse(raw) : {} } catch { body = undefined }
+    try { body = raw ? JSON.parse(raw, preserveMessageId) : {} } catch { body = undefined }
     const path = endpoint.split('?')[0]!
     return checkIlinkResponse(path, response.status, body, this.options.debugProtocol
       ? info => this.options.log?.info('微信协议调试：' + JSON.stringify(info)) : undefined)

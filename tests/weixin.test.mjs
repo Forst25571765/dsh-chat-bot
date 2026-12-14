@@ -241,6 +241,29 @@ test('getUpdates 携带鉴权头与游标，只收用户文字，空游标时沿
   assert.equal((await api.getUpdates('keep-me', signal())).nextCursor, 'keep-me')
 })
 
+test('getUpdates 无损解析相邻的 64 位消息 ID，保留字符串 ID 和原始正文', async () => {
+  // 直接构造 HTTP 正文，避免测试数据在 JSON.stringify 之前就丢失精度。
+  const ids = [
+    '"message_id":9007199254740992',
+    '"message_id":9007199254740993',
+    '"message_id":18446744073709551615',
+    '"message_id":"0009007199254740993"',
+    '"msg_id":9007199254740995',
+    '"seq":9007199254740997',
+    '"client_id":9007199254740999',
+  ]
+  const text = '原文 {"message_id":9007199254740993}'
+  const rows = ids.map(id => `{${id},"message_type":1,"from_user_id":"alice","context_token":"ctx",
+    "item_list":[{"type":1,"text_item":{"text":${JSON.stringify(text)}}}]}`)
+  const fetch = fakeFetch(new Response(`{"ret":0,"msgs":[${rows.join(',')}]}`))
+  const { messages } = await new IlinkApi({ fetch }).getUpdates('', signal())
+  assert.deepEqual(messages.map(message => message.messageId), [
+    '9007199254740992', '9007199254740993', '18446744073709551615', '0009007199254740993',
+    '9007199254740995', '9007199254740997', '9007199254740999',
+  ])
+  assert.ok(messages.every(message => message.text === text))
+})
+
 test('getUpdates 本地长轮询超时视为没有新消息，调用方取消才抛出', async () => {
   const hang = (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true }))
   const api = new IlinkApi({ fetch: fakeFetch(hang), longPollTimeoutMs: 20 })
