@@ -17,11 +17,25 @@ export class TaskService {
 
   constructor(private readonly options: ServiceDependencies, private readonly delivery: DeliveryService, private readonly memory: MemoryService, private readonly files: FileService) {}
 
+  private commandScope(message: ChatMessage): (task: TaskRecord) => boolean {
+    const { auth, router } = this.options
+    const commandWorkspace = router.workspaceFor(message)
+    const currentWorkspace = router.currentWorkspace(message)
+    return task => {
+      // /resume 可以跨工作区续聊普通会话。附件任务须同时匹配命令接收时和执行时的工作区。
+      const { route } = task.session
+      if (route.attachmentMessageId !== undefined &&
+        (route.workspaceId !== commandWorkspace || route.workspaceId !== currentWorkspace)) return false
+      return auth.owns(task, message, router.taskKeyFor(message, task.session))
+    }
+  }
+
   private owned(message: ChatMessage, task: TaskRecord, permission = 'task.read'): TaskRecord {
-    const { auth, store, router } = this.options
+    const { auth, store } = this.options
     auth.require(message, permission)
     const saved = store.getTask(task.requestId)
-    if (!saved || !auth.owns(saved, message, router.taskKeyFor(message, saved.session))) {
+    const inScope = this.commandScope(message)
+    if (!saved || !inScope(saved)) {
       throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')
     }
     return saved
@@ -45,7 +59,7 @@ export class TaskService {
     }
     const candidates = [...new Map([...router.taskKeysFor(message).flatMap(key => store.tasksForRoute(key)),
       ...(store.attachmentTasksFor?.(message) ?? [])].map(task => [task.requestId, task])).values()]
-      .filter(task => auth.owns(task, message, router.taskKeyFor(message, task.session)))
+      .filter(this.commandScope(message))
     const matches = id ? candidates.filter(task => task.requestId === id || task.requestId.endsWith(id))
       : candidates.sort((left, right) => (right.createdAt ?? 0) - (left.createdAt ?? 0))
     if (!matches.length) throw new BotError('TASK_MISSING', '没有找到你在当前聊天中的任务。')

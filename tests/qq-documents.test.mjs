@@ -21,7 +21,7 @@ const documents = {
 const qqUrl = name => 'multimedia.nt.qq.com.cn/download/' + name + '?token=private-test-ticket'
 const file = (name, overrides = {}) => ({ filename: name, content_type: 'application/octet-stream', url: qqUrl(name), ...overrides })
 
-async function setup(t, files = {}, { workspaceIds, channel } = {}) {
+async function setup(t, files = {}, { workspaceIds, channel, timeoutMs = 10_000 } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'qq-documents-'))
   const host = new ControlledHost()
   host.sessionController = host
@@ -37,7 +37,7 @@ async function setup(t, files = {}, { workspaceIds, channel } = {}) {
   client.start = async signal => { client.emit('ready'); started.resolve(); await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })) }
   client.sendText = async (target, text) => { sent.push({ target, text }) }
   const controller = new AbortController()
-  const running = startDshBot({ workspaceId: 'w1', workspaceIds, groupSessionMode: 'shared', dataDir, timeoutMs: 10_000, files },
+  const running = startDshBot({ workspaceId: 'w1', workspaceIds, groupSessionMode: 'shared', dataDir, timeoutMs, files },
     [{ platform: 'qq', accountId: 'qq-app', ownerUserId: 'alice', allowedUserIds: [], allowedGroupIds: ['class'], ...channel }],
     host, controller.signal, log, { factories: { qq: () => new QqAdapter('qq-app', client, log) } })
   t.after(async () => { controller.abort(); await running; rmSync(dataDir, { recursive: true, force: true }) })
@@ -93,6 +93,43 @@ test('QQ 群普通消息先去掉开头的机器人 @ 标记再解析命令，�
   assert.equal(host.prompts.length, 1)
   assert.match(await send([], '<@bob> /new', group), /<@bob> \/new$/)
   assert.equal(await send([], '<@!qq-app> /new'), '<@!qq-app> /new')
+})
+
+test('切换工作区后，任务命令按当前工作区筛选附件，短 ID 和完整 ID 也不能跨区', async t => {
+  const { send, host } = await setup(t, {}, { workspaceIds: ['w2'] })
+  await host.create({ workspaceId: 'w2', sessionId: 'desktop-w2' })
+  host.onTurn = async (_, session) => ({ text: session.workspaceId + ' 的回答' })
+  await send([], '默认工作区任务')
+  const first = host.prompts.at(-1).requestId.slice(-12)
+  assert.match(await send([], '/ws use w2'), /已切换/)
+  assert.match(await send([file('plan.md')], '总结文件'), /w2 的回答/)
+  const second = host.prompts.at(-1).requestId
+  assert.match(await send([], '/ws use w1'), /已切换/)
+  assert.ok((await send([], '/status')).includes(first))
+  assert.match(await send([], '/result'), /w1 的回答/)
+  for (const id of [second.slice(-12), second]) {
+    for (const command of ['/status', '/result', '/stop']) {
+      assert.match(await send([], command + ' ' + id), /没有找到你/)
+    }
+  }
+  assert.match(await send([], '/ws use w2'), /已切换/)
+  assert.match(await send([], '/result ' + second), /w2 的回答/)
+})
+
+test('当前工作区没有任务时，/stop 不会取消其他工作区仍在运行的附件任务', async t => {
+  const { send, host } = await setup(t, {}, { workspaceIds: ['w2'], timeoutMs: 1000 })
+  await host.create({ workspaceId: 'w2', sessionId: 'desktop-w2' })
+  const gate = deferred()
+  t.after(() => gate.resolve({ text: '完成' }))
+  host.onTurn = () => gate.promise
+  assert.match(await send([], '/ws use w2'), /已切换/)
+  assert.match(await send([file('plan.md')], '总结文件'), /超时/)
+  assert.match(await send([], '/ws use w1'), /已切换/)
+  assert.match(await send([], '/stop'), /没有找到你/)
+  assert.equal(host.cancellations.length, 0)
+  assert.match(await send([], '/ws use w2'), /已切换/)
+  assert.match(await send([], '/stop'), /已请求停止/)
+  assert.equal(host.cancellations.length, 1)
 })
 
 test('QQ 私聊和群 @ 把新版和旧版 Word、TXT、Markdown 的实际正文交给附件工具', async t => {

@@ -193,6 +193,7 @@ test('/resume 使用旧 Bot 会话的真实工作区，/new 和 /ws use 回到�
   const resumed = host.prompts.at(-1)
   assert.equal(resumed.sessionId, oldProject)
   assert.equal(bot.store.getTask(resumed.requestId).session.route.workspaceId, 'w2')
+  assert.ok((await send('/status ' + resumed.requestId)).includes(resumed.requestId.slice(-12)))
   assert.match(await send('/history current'), /dsh-chat-bot|w2/)
   assert.doesNotMatch(await send('/ws summary'), /旧项目的接续问题/)
   assert.match(await send('/new'), /新会话/)
