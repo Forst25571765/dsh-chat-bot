@@ -32,6 +32,63 @@ test('/new 延迟创建新 Session，保留历史；命令重投及重启不会�
   assert.equal(context.host.prompts.length, 2)
 })
 
+test('DSH 删除空闲的普通会话后，/new 可解除失效绑定，下一条消息才创建新会话', async t => {
+  const context = setup(t)
+  const { host } = context
+  const key = context.router.keyFor(message())
+  await context.deliver([message()])
+  const old = host.prompts[0].sessionId
+  host.sessions.delete(old)
+  host.list = async () => ({ items: [] })
+  assert.match((await context.deliver([message({ messageId: 'stale' })]))[0].text, /原会话已不存在/)
+  assert.equal(context.store.getBinding(key).session.sessionId, old)
+  const reset = message({ messageId: 'reset', text: '/new' })
+  assert.match((await context.deliver([reset]))[0].text, /已切换/)
+  assert.equal(host.creates.length, 1)
+  assert.equal(context.store.bindingHistory(key)[0].session.sessionId, old)
+  context.restart()
+  assert.deepEqual(await context.deliver([reset]), [])
+  await context.deliver([message({ messageId: 'fresh' })])
+  assert.equal(host.prompts.length, 2)
+  assert.notEqual(host.prompts[1].sessionId, old)
+  assert.equal(context.store.getTask(requestIdFor(message())).phase, 'finished')
+})
+
+test('/new 不解除已迁移、已归档、仍有待处理任务或无法确认已删除的普通会话', async t => {
+  const context = setup(t)
+  const { host, store } = context
+  await context.deliver([message()])
+  const key = context.router.keyFor(message())
+  const task = store.getTask(requestIdFor(message()))
+  const id = task.session.sessionId
+  async function expectBound(messageId) {
+    const [reply] = await context.deliver([message({ messageId, text: '/new' })])
+    assert.doesNotMatch(reply.text, /已切换/)
+    assert.equal(store.getBinding(key).state, 'ready')
+    assert.equal(store.getBinding(key).session.sessionId, id)
+    assert.deepEqual(store.bindingHistory(key), [])
+  }
+  host.sessions.get(id).workspaceId = 'w2'
+  await expectBound('moved')
+  host.sessions.delete(id)
+  host.workspaces.archivedSessionIds = [id]
+  await expectBound('archived')
+  host.workspaces.archivedSessionIds = []
+  host.list = async () => ({ items: [{ sessionId: id }] })
+  await expectBound('still-present')
+  host.list = async () => { throw new Error('temporary host failure') }
+  await expectBound('unavailable')
+  host.list = async () => {
+    store.setOutboxState(task.requestId + ':result', 'ready')
+    return { items: [] }
+  }
+  await expectBound('pending-reply')
+  store.setOutboxState(task.requestId + ':result', 'sent')
+  host.list = async () => ({ items: [] })
+  store.saveTask({ ...task, phase: 'submitted', outcome: undefined })
+  await expectBound('pending')
+})
+
 test('同一平台消息标识不能从任务变为控制命令，或从控制命令变为模型任务', async t => {
   const context = setup(t)
   await context.deliver([message()])

@@ -123,16 +123,28 @@ export class SessionService {
   }
 
   async startNew(message: ChatMessage, requestId: string, signal: AbortSignal, context?: MessageContext): Promise<string> {
-    const { auth, config, router, store } = this.options
+    const { auth, config, gateway, router, store } = this.options
     const actor = auth.require(message, 'session.reset')
     const mode = auth.policy(message)?.groupSessionMode ?? config.groupSessionMode
     if (message.chatType === 'group' && mode === 'shared' && !router.routeFor(message).memberId && !actor.administrator) {
       throw new BotError('ADMIN_REQUIRED', '共享群会话仅允许管理员开启新会话。')
     }
-    if (context?.routeBusy || router.taskKeysFor(message).some(key => store.hasPendingReplies(key))) {
+    const hasPendingReplies = () => router.taskKeysFor(message).some(key => store.hasPendingReplies(key))
+    if (context?.routeBusy || hasPendingReplies()) {
       throw new BotError('SESSION_BUSY', '当前聊天有运行、排队或待发送的消息，请稍后再开启新会话。')
     }
-    await router.reset(message, requestId, signal, session => assertSessionIdle(this.options, session, signal, session.resumedBy !== undefined))
-    return '已切换到新会话。下一条普通消息会创建新的 DSH Session，旧会话历史保留。'
+    await router.reset(message, requestId, signal, async session => {
+      try {
+        await assertSessionIdle(this.options, session, signal, session.resumedBy !== undefined)
+      } catch (error) {
+        // 会话迁移也会报 SESSION_MISSING，不能仅据此丢弃原绑定。
+        if (!(error instanceof BotError && error.code === 'SESSION_MISSING')) throw error
+        if (!await gateway.isSessionDeleted?.(session, signal)) throw error
+        if (store.pendingTasksForSession(session.sessionId).length || hasPendingReplies()) {
+          throw new BotError('SESSION_BUSY', '原会话还有未完成的任务或待发送的回复，暂时无法重置。')
+        }
+      }
+    })
+    return '已切换到新会话。下一条普通消息会创建新的 DSH Session，已保存的任务记录会保留。'
   }
 }

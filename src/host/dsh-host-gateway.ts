@@ -478,6 +478,19 @@ export class DshHostGateway implements DshGateway {
       || this.store.pendingTasksForSession(session.sessionId).some(task => !!this.integration?.interactions.pendingFor(task.requestId).length)
   }
 
+  async isSessionDeleted(session: DshSession, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted()
+    const { sessionId } = session
+    const listed = await this.controller.list?.({}, signal)
+    const workspaces = this.workspaces.list?.()
+    const original = workspaces?.find(space => space.id === sessionWorkspaceId(session))
+    if (!workspaces || !original || this.integration?.host.agents.get(sessionId)
+      || this.workspaces.archivedSessionIds?.includes(sessionId)
+      || workspaces.some(space => space.id !== original.id && space.sessionIds.includes(sessionId))) return false
+    // 工作区登记可能滞后。宿主支持列出会话时，还能识别未挂在任何工作区的会话。
+    return listed ? !listed.items.some(item => item.sessionId === sessionId) : !original.sessionIds.includes(sessionId)
+  }
+
   async cancelTask(task: DshTaskRef, signal: AbortSignal): Promise<void> {
     let snapshot = await this.getTask(task, signal)
     if (snapshot.state === 'completed' || snapshot.state === 'failed' || snapshot.state === 'cancelled') return

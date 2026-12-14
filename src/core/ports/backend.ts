@@ -142,6 +142,8 @@ export interface BackendGateway {
   getTask(task: TaskRef, signal: AbortSignal): Promise<TaskSnapshot>
   waitForTask(task: TaskRef, signal: AbortSignal): Promise<TaskOutcome>
   isSessionBusy(session: BackendSession, signal: AbortSignal): Promise<boolean>
+  /** 仅在宿主能确认原会话已删除时，允许 /new 解除失效绑定。 */
+  isSessionDeleted?(session: BackendSession, signal: AbortSignal): Promise<boolean>
   cancelTask(task: TaskRef, signal: AbortSignal): Promise<void>
   respondToInteraction(
     task: TaskRef, response: InteractionResponse, signal: AbortSignal
