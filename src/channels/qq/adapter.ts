@@ -84,7 +84,7 @@ export class QqAdapter implements ChannelAdapter {
     const quotedId = reference && typeof reference === 'object' && 'message_id' in reference && typeof reference.message_id === 'string'
       ? reference.message_id : undefined
     const quotedReplyId = event.refMsgIdx ? 'idx:' + event.refMsgIdx : quotedId ? 'id:' + quotedId : undefined
-    if (mentioned && (attachments.length || quotedReplyId)) {
+    if (mentioned) {
       const mention = /^<@!?([^>]+)>\s*/u.exec(text)
       if (mention && (mention[1] === this.botId || event.mentions?.some(user => user.is_you &&
         [user.id, user.member_openid, user.user_openid].includes(mention[1])))) text = text.slice(mention[0].length)

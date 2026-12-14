@@ -80,6 +80,21 @@ async function setup(t, files = {}, { workspaceIds, channel } = {}) {
   return { send, host, calls, logs, fetch, modelInputs, tools, dataDir }
 }
 
+test('QQ 群普通消息先去掉开头的机器人 @ 标记再解析命令，保留其他人的提及和私聊原文', async t => {
+  const { send, host } = await setup(t)
+  const group = { type: 'GROUP_AT_MESSAGE_CREATE' }
+  host.onTurn = async request => ({ text: request.content.at(-1).text })
+  assert.match(await send([], '<@!qq-app> 帮我提醒 <@bob>', group), /\n帮我提醒 <@bob>$/)
+  assert.match(await send([], '<@!qq-app> /status', group), /已完成/)
+  assert.match(await send([], '<@qq-app>/stop', group), /已完成/)
+  assert.match(await send([], '<@!bot-member> /new', {
+    ...group, event: { mentions: [{ is_you: true, member_openid: 'bot-member' }] },
+  }), /新会话/)
+  assert.equal(host.prompts.length, 1)
+  assert.match(await send([], '<@bob> /new', group), /<@bob> \/new$/)
+  assert.equal(await send([], '<@!qq-app> /new'), '<@!qq-app> /new')
+})
+
 test('QQ 私聊和群 @ 把新版和旧版 Word、TXT、Markdown 的实际正文交给附件工具', async t => {
   const { send, host, calls, modelInputs, logs } = await setup(t)
   assert.match(await send([file('notes.docx')], '', { id: 'word' }), /课程验收代号是青竹四七/)
