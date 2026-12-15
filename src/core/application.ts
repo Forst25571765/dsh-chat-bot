@@ -4,6 +4,7 @@ import { KeyedQueue } from './queue.js'
 import { requestIdFor } from './session-router.js'
 import type { CommandRegistry, CommandReply } from './commands/registry.js'
 import type { CommandContext } from './commands/types.js'
+import { describeCommand } from './commands/help.js'
 import type { CommandRecord, EventRecord } from './ports/repositories.js'
 import type { ServiceDependencies } from './services/context.js'
 import { SessionService } from './services/session.js'
@@ -60,7 +61,7 @@ export class BotApplication {
     const dependencies: ServiceDependencies = { ...options, commandLink: (id, args) => options.commands.render(id, args),
       commandAllowed: (message, id) => this.commandAllowed(message, id) }
     const files = new FileService(options.config, options.auth, options.fileStore, options.router)
-    this.delivery = new DeliveryService(dependencies, files, options.commands)
+    this.delivery = new DeliveryService(dependencies, files, options.commands, message => this.help(message))
     this.services = this.createServices(options.auth, files)
     this.recovery = new RecoveryService(dependencies, this.delivery)
     this.handler = (message, signal, context) => this.handle(message, signal, context)
@@ -74,6 +75,14 @@ export class BotApplication {
   commandAllowed(message: ChatMessage, id: string): boolean {
     const command = this.options.commands.get(id)
     return Boolean(command && this.options.auth.commandAllowed(message, command))
+  }
+
+  private help(message: ChatMessage): string {
+    const { auth, commands } = this.options
+    const menu = commands.help((_required, candidate) => auth.commandAllowed(message, candidate),
+      candidate => describeCommand(candidate, message, this.options, this.services.memory))
+    const hasTasks = ['task.status', 'task.stop', 'task.result'].some(id => this.commandAllowed(message, id))
+    return hasTasks ? menu + '\n\n任务命令仅限本人使用。省略任务 ID 时，选择本人最近的任务。' : menu
   }
 
   private createServices(auth: ServiceDependencies['auth'], files = new FileService(this.options.config, auth, this.options.fileStore, this.options.router)): CommandContext['services'] {
@@ -259,12 +268,13 @@ export class BotApplication {
           if (record.taskId && record.taskId !== taskId) throw new BotError('COMMAND_CONFLICT', '控制请求原先定位到其他任务。')
           record = { ...record, taskId }; store.saveCommand(record)
         },
-        help: () => commands.help((_required, candidate) => auth.commandAllowed(message, candidate)),
+        help: () => this.help(message),
       })
       permissions = [...command.permissions ?? [], ...(typeof result === 'string' ? [] : result.permissions ?? [])]
     } catch (error) {
-      result = error instanceof BotError && error.code === 'USAGE' && command
-        ? `用法：${commands.render(command.id)}${command.usage ? ' ' + command.usage : ''}\n${publicError(error)}` : publicError(error)
+      const usage = error instanceof BotError && error.code === 'USAGE' && command
+        ? describeCommand(command, message, this.options, this.services.memory) : undefined
+      result = usage && command ? `用法：${commands.render(command.id, usage.usage)}\n${publicError(error)}` : publicError(error)
     }
     const text = typeof result === 'string' ? result : result.text
     const files = typeof result === 'string' ? undefined : result.files

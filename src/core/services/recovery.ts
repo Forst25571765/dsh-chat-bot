@@ -34,7 +34,7 @@ export class RecoveryService {
         if (signal.aborted) { await packet.uncertain(); return }
         try {
           const files = item.files?.length ? await packet.fileTransfers!(signal) : []
-          const receipt = item.text.trim() ? await channel.restore(item.address)(item.text) : undefined
+          const receipt = packet.text.trim() ? await channel.restore(item.address)(packet.text) : undefined
           if (files.length) {
             if (!channel.sendFiles) throw new BotError('FILE_OUTPUT_UNAVAILABLE', '原渠道尚未接入文件发送。')
             await channel.sendFiles(item.address, files, signal)

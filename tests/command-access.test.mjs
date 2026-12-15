@@ -84,6 +84,95 @@ test('new 也可通过统一策略收紧，不再保留绕过配置的特殊入�
   assert.match(context.qq.sent.at(-1).text, /已切换/)
 })
 
+test('两端按调用者和当前聊天生成帮助，别名共用入口，隐藏空分类和私聊专属命令', async t => {
+  const channels = policies()
+  for (const p of channels) p.adminUserIds.push('carol')
+  const context = await setupBot(t, { policies: channels, config: { ownerNative: true } })
+  const common = ['help', 'new', 'result', 'status', 'stop']
+  const admin = [...common, 'input', 'memory', 'remember', 'forget']
+  const owner = [...admin, 'history', 'resume', 'ws', 'files']
+  const names = text => [...text.matchAll(/^\/(\w+)\b/gm)].map(match => match[1]).sort()
+  for (const channel of [context.qq, context.weixin]) {
+    channel.sendFiles = async () => {}
+    const send = async (id, text, scope = {}) => {
+      await channel.publish({ messageId: id, text, ...scope })
+      return channel.sent.at(-1).text
+    }
+    const normal = await send('normal', '/help', user())
+    assert.deepEqual(names(normal), common)
+    assert.doesNotMatch(normal, /长期记忆|文件管理|扩展命令|工作区|任务交互|原生/)
+    assert.match(normal, /任务管理[\s\S]*本人最近的任务/)
+    assert.equal(await send('topic', '/topic', user()), normal)
+    assert.equal(await send('session', '\\session', user()), normal)
+    const management = await send('admin', '/help', { chatId: 'carol', senderId: 'carol' })
+    assert.deepEqual(names(management), [...admin].sort())
+    assert.doesNotMatch(management, /shared:|原生/)
+    const personal = await send('owner', '/help')
+    assert.deepEqual(names(personal), [...owner].sort())
+    assert.match(personal, /原生 DSH 会话/)
+    assert.match(personal, /^\/files .*别名 \/file）$/m)
+    if (channel === context.qq) {
+      const group = await send('group', '/help', { chatType: 'group', chatId: 'group' })
+      assert.deepEqual(names(group), [...admin].sort())
+      assert.doesNotMatch(group, /原生|\[me|shared:|\/file/)
+      assert.match(group, /\[here\]/)
+    }
+  }
+})
+
+test('按子操作授权、历史授权、扩展和配置动态生成帮助，不展示未授权用法', async t => {
+  const channels = policies()
+  const p = channels[0]
+  p.permissions = ['help.read', 'session.reset', 'workspace.select', 'task.read']
+  const grant = { platform: p.platform, accountId: p.accountId, userId: 'bob' }
+  const { qq } = await setupBot(t, { policies: channels, config: {
+    commandPrefixes: ['!'], ownerNative: true, memory: { enabled: false }, history: { grants: [grant] },
+    commands: { names: { 'workspace.select': 'work' }, aliases: { help: ['h'] }, disabled: ['task.result'] },
+  }, commands: [{ id: 'extra.ping', name: 'ping', permissions: ['help.read'], description: '测试', execution: 'control', execute: () => 'ok' }] })
+  const send = async (id, scope = {}) => {
+    await qq.publish({ messageId: id, text: '!h', ...scope })
+    return qq.sent.at(-1).text
+  }
+  const minimal = await send('limited')
+  assert.match(minimal, /!help .*别名 !h/)
+  assert.match(minimal, /!work .*use /)
+  assert.match(minimal, /扩展命令[\s\S]*!ping/)
+  assert.doesNotMatch(minimal, /rename|summary|history|长期记忆|!new|!stop|!result|!ws|!file|!topic/)
+  p.permissions.push('workspace.summary', 'workspace.rename', 'history.read', 'session.resume')
+  assert.match(await send('updated'), /!work .*rename .*summary/)
+  assert.match(await send('native'), /!new .*原生/)
+  const own = await send('granted', user())
+  assert.match(own, /!history/)
+  assert.doesNotMatch(own, /!resume|!work|!ping|原生/)
+  grant.resume = true
+  assert.match(await send('resume', user()), /!resume/)
+})
+
+test('主人改为额外管理员后恢复帮助，保留管理员命令并移除原主人权限', async t => {
+  const context = setup(t)
+  const input = message({ text: '/help', messageId: 'queued-help' })
+  const packet = await context.bot.handler(input, signal, { replyAddress: address(input) })
+  assert.match(packet.text, /\/ws\b/)
+  context.config.ownerUserId = 'bob'
+  context.config.adminUserIds = ['alice']
+  context.restart()
+  const sent = []
+  await context.bot.recoverOnce({ async listen() {}, restore: () => async text => sent.push(text) }, signal)
+  assert.equal(sent.length, 1)
+  assert.match(sent[0], /\/remember/)
+  assert.doesNotMatch(sent[0], /\/(resume|ws|history)\b/)
+})
+
+test('管理员改为普通用户后，原操作会话排队的帮助不送到受限会话', async t => {
+  const context = setup(t)
+  const input = message({ text: '/help', messageId: 'admin-queued' })
+  const packet = await context.bot.handler(input, signal, { replyAddress: address(input) })
+  assert.match(packet.text, /\/remember/)
+  context.config.ownerUserId = 'bob'
+  context.restart()
+  assert.equal(await context.bot.delivery.canSend(context.store.getOutbox(requestIdFor(input)), true), false)
+})
+
 test('开放停止命令只允许停止本人任务，不提升角色或泄漏业务能力', async t => {
   const context = await setupBot(t, { policies: policies() })
   await context.qq.publish({ messageId: 'owner-task' })

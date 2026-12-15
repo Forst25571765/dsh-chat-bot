@@ -15,7 +15,8 @@ import { AnswerDetails } from './answer-details.js'
 export class DeliveryService {
   readonly details: AnswerDetails
   constructor(private readonly options: ServiceDependencies, private readonly files: FileService,
-    private readonly commands: Pick<CommandRegistry, 'get'>) { this.details = new AnswerDetails(options) }
+    private readonly commands: Pick<CommandRegistry, 'get'>,
+    private readonly help: (message: ChatMessage) => string) { this.details = new AnswerDetails(options) }
 
   private authorizationFor(item: OutboxRecord): AuthorizationService {
     const { auth, store } = this.options
@@ -192,8 +193,11 @@ export class DeliveryService {
   packet(item: OutboxRecord): TrackedReply | undefined {
     const { store } = this.options
     if (store.getOutbox(item.id)?.state !== 'ready') return
+    // 旧帮助可能仍包含已撤权的命令。恢复或重放时按当前角色和部署重新生成。
+    const isHelp = item.kind === 'command' && store.getCommand(item.id)?.commandId === 'help'
+    const text = isHelp ? this.format(this.help(item.message), this.options.router.currentSession(item.routeKey)?.sessionId ?? '原会话', item.message) : item.text
     return {
-      text: item.text,
+      text,
       files: item.files,
       replyAddress: item.address,
       fileTransfers: signal => this.transfers(item, signal),

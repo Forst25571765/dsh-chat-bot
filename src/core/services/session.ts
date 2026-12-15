@@ -64,7 +64,7 @@ export class SessionService {
         '切换：' + this.options.commandLink('workspace.select', 'use 工作区名或ID')].join('\n')
     }
     const name = /^use\s+(.+)$/u.exec(args)?.[1]?.trim()
-    if (!name) throw new BotError('USAGE', '请选择工作区操作。use 需要工作区名或 ID，rename 需要新名称。')
+    if (!name) throw new BotError('USAGE', '请选择工作区操作。切换时请提供工作区名或 ID。')
     return '已切换到工作区：' + router.selectWorkspace(message, name) + '。'
   }
 

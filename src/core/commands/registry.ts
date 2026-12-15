@@ -8,12 +8,16 @@ export interface CommandReply extends ReplyContent {
   readonly historyScope?: 'all' | 'own_bot'
 }
 
-export interface CommandDefinition<Context = unknown> {
+export interface CommandHelp {
+  readonly description: string
+  readonly usage?: string
+  readonly section?: string
+}
+
+export interface CommandDefinition<Context = unknown> extends CommandHelp {
   readonly id: string
   readonly name: string
   readonly aliases?: readonly string[]
-  readonly description: string
-  readonly usage?: string
   /** user 允许已通过渠道准入的普通用户；缺省仅管理员。 */
   readonly access?: CommandAccess
   readonly permissions?: readonly string[]
@@ -81,8 +85,19 @@ export class CommandRegistry<Context = unknown> {
     return command ? `${this.prefixes[0]}${command.name}${args ? ' ' + args : ''}` : '请到宿主界面处理'
   }
 
-  help(allowed: (permissions: readonly string[], command: CommandDefinition<Context>) => boolean = () => true): string {
-    return this.list().filter(command => allowed(command.permissions ?? [], command))
-      .map(command => `${this.render(command.id)}${command.usage ? ' ' + command.usage : ''} ${command.description}`).join('\n')
+  help(allowed: (permissions: readonly string[], command: CommandDefinition<Context>) => boolean = () => true,
+    describe: (command: CommandDefinition<Context>) => CommandHelp | undefined = command => command): string {
+    const sections = new Map<string, string[]>()
+    for (const command of this.list()) {
+      if (!allowed(command.permissions ?? [], command)) continue
+      const info = describe(command)
+      if (!info) continue
+      const section = info.section ?? '扩展命令'
+      const lines = sections.get(section) ?? []
+      const aliases = command.aliases?.map(alias => this.prefixes[0] + alias).join('、')
+      lines.push(this.render(command.id, info.usage) + '  ' + info.description + (aliases ? '（别名 ' + aliases + '）' : ''))
+      sections.set(section, lines)
+    }
+    return [...sections].map(([name, lines]) => '【' + name + '】\n' + lines.join('\n')).join('\n\n')
   }
 }

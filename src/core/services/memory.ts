@@ -36,13 +36,22 @@ export class MemoryService {
     return JSON.stringify([...base, 'shared', id])
   }
 
-  private scopes(message: ChatMessage, write = false, workspaceId?: string): string[] {
-    const scopes: string[] = []
-    try { scopes.push(this.scope(message, message.chatType === 'direct' ? 'personal' : 'chat', write, workspaceId)) } catch {}
-    for (const grant of this.options.config.memory?.grants ?? []) {
-      try { scopes.push(this.scope(message, `shared:${grant.spaceId}`, write, workspaceId)) } catch {}
+  private accessible(message: ChatMessage, write: boolean, workspaceId?: string): Map<MemoryTarget, string> {
+    const candidates = new Set<MemoryTarget>([message.chatType === 'direct' ? 'personal' : 'chat'])
+    for (const grant of this.options.config.memory?.grants ?? []) candidates.add(`shared:${grant.spaceId}`)
+    const result = new Map<MemoryTarget, string>()
+    for (const target of candidates) {
+      try { result.set(target, this.scope(message, target, write, workspaceId)) } catch {}
     }
-    return [...new Set(scopes)]
+    return result
+  }
+
+  private scopes(message: ChatMessage, write = false, workspaceId?: string): string[] {
+    return [...this.accessible(message, write, workspaceId).values()]
+  }
+
+  writableTargets(message: ChatMessage): MemoryTarget[] {
+    return [...this.accessible(message, true).keys()]
   }
 
   list(message: ChatMessage): MemoryItem[] {
