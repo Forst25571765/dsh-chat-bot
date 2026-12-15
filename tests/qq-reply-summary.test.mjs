@@ -95,7 +95,7 @@ test('重新取回的旧结果可按引用阅读，切换工作区后不能取�
   assert.equal(context.host.prompts.length, 1)
 })
 
-test('微信与 QQ 群聊按原有方式处理长回答和「展开」', async t => {
+test('旧 QQ 兼容入口只给 QQ 私聊装配摘要策略，微信适配器另测', async t => {
   const config = { channels: ['qq', 'weixin'].map(platform => ({ platform, accountId: 'app',
     allowedUserIds: ['alice'], allowedGroupIds: ['group'], ownerUserId: 'alice' })) }
   const context = setup(t, config)

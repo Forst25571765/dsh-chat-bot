@@ -160,6 +160,7 @@ export class ClawBotWeixinClient implements WeixinClient {
             const event: WeixinTextMessage = {
               senderId: message.senderId, messageId: message.messageId, text: message.text, receivedAt,
               ...(message.quotedText ? { quotedText: message.quotedText } : {}),
+              ...(message.quotedMessageId ? { quotedMessageId: message.quotedMessageId } : {}),
               ...(incomingFiles ? { incomingFiles } : {}),
               ...(incomingFilesFromQuote ? { incomingFilesFromQuote } : {}),
               replyTarget: { userId: message.senderId, contextToken: message.contextToken, receivedAt },
@@ -201,14 +202,14 @@ export class ClawBotWeixinClient implements WeixinClient {
     for (const stop of [...stoppers]) stop()
   }
 
-  async sendText(target: WeixinReplyTarget, text: string, signal: AbortSignal): Promise<void> {
+  async sendText(target: WeixinReplyTarget, text: string, signal: AbortSignal): Promise<string | void> {
     signal.throwIfAborted()
     const contextToken = this.resolveContextToken(target)
     if (!contextToken) {
       throw new BotError('REPLY_EXPIRED', '微信回复上下文已过期，请在原聊天发送新消息或使用 /result 取回结果。')
     }
     this.stopUserTypings(target.userId)
-    await this.api.sendMessage({ toUserId: target.userId, text, contextToken }, signal)
+    return this.api.sendMessage({ toUserId: target.userId, text, contextToken }, signal)
   }
 
   private async typingTicket(userId: string, contextToken: string | undefined, signal: AbortSignal): Promise<string | undefined> {

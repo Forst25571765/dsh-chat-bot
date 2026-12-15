@@ -22,6 +22,7 @@ export interface WeixinReplyTarget {
 
 /** 客户端归一化后的私聊文字，不表示微信后端原始 JSON 格式。 */
 export interface WeixinTextMessage extends Pick<ChatMessage, 'senderId' | 'messageId' | 'text' | 'quotedText' | 'attachments'> {
+  readonly quotedMessageId?: string
   readonly replyTarget: WeixinReplyTarget
   readonly incomingFiles?: readonly IncomingAttachment[]
   readonly incomingFilesFromQuote?: true
@@ -41,8 +42,8 @@ export interface WeixinClient {
     ready?: () => void
   ): Promise<void>
 
-  /** 使用原消息的目标和 contextToken 回复，遵守取消信号。 */
-  sendText(target: WeixinReplyTarget, text: string, signal: AbortSignal): Promise<void>
+  /** 使用原目标和 contextToken 回复。可选返回服务端消息 ID，用于引用展开。 */
+  sendText(target: WeixinReplyTarget, text: string, signal: AbortSignal): Promise<string | void>
   sendFile?(target: WeixinReplyTarget, file: FileTransfer, signal: AbortSignal): Promise<void>
   /** 由实际协议客户端校验恢复上下文；可用时启用持久化恢复。 */
   canReply?(target: WeixinReplyTarget, signal: AbortSignal): boolean | Promise<boolean>

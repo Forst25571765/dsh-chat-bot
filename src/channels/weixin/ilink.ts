@@ -48,6 +48,7 @@ export interface IlinkInboundMessage {
   readonly text: string
   readonly receivedAt: number
   readonly quotedText?: string
+  readonly quotedMessageId?: string
   readonly attachments?: readonly IlinkInboundAttachment[]
 }
 
@@ -101,7 +102,7 @@ function messageList(body: Record<string, unknown>): unknown[] | undefined {
   for (const key of ['msgs', 'msg_list', 'messages']) if (Array.isArray(body[key])) return body[key] as unknown[]
 }
 
-const messageIdFields = new Set(['message_id', 'msg_id', 'seq', 'client_id'])
+const messageIdFields = new Set(['message_id', 'msg_id', 'seq', 'client_id', 'svr_id'])
 
 // iLink 的 message_id 是 uint64。Node 24 的 JSON.parse 提供舍入前的原始数字文本。
 function preserveMessageId(key: string, value: unknown, context?: { source?: string }): unknown {
@@ -149,6 +150,13 @@ function extractMediaAttachment(item: Record<string, unknown>, sourceId: string,
   }
 }
 
+// 仅使用服务端消息 ID。客户端生成的 client_id 不一定能用于引用。
+function serverMessageId(value: unknown): string | undefined {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value > 0 ? String(value) : undefined
+  const id = text(value)?.trim()
+  return id && id !== '0' && id.length <= 128 && !/\s/u.test(id) ? id : undefined
+}
+
 function capQuoteText(value: string): string {
   const trimmed = value.trim()
   const chars = Array.from(trimmed)
@@ -169,12 +177,15 @@ export function extractInboundMessage(raw: unknown): IlinkInboundMessage | undef
   const directAttachments: IlinkInboundAttachment[] = []
   const quotedParts: string[] = []
   const quotedAttachments: IlinkInboundAttachment[] = []
+  const quotedIds = new Set<string>()
   let hasRef = false
   const collectRef = (refRaw: unknown) => {
     const ref = record(refRaw)
     if (!ref) return
     hasRef = true
     const refItem = record(ref.message_item)
+    const quotedId = serverMessageId(ref.svr_id) ?? serverMessageId(refItem?.msg_id)
+    if (quotedId) quotedIds.add(quotedId)
     let matchedMedia = false
     if (refItem) {
       if (refItem.type === ITEM_TEXT) {
@@ -219,6 +230,7 @@ export function extractInboundMessage(raw: unknown): IlinkInboundMessage | undef
   return {
     senderId, contextToken, messageId, text: body, receivedAt,
     ...(quotedText ? { quotedText } : {}),
+    ...(quotedIds.size === 1 ? { quotedMessageId: [...quotedIds][0] } : {}),
     ...(attachments.length ? { attachments } : {}),
   }
 }
@@ -311,17 +323,18 @@ export class IlinkApi {
 
   async sendMessage(input: { toUserId: string; contextToken: string; clientId?: string } & (
     { text: string } | { file: { name: string; rawSize: number; downloadParam: string; aesKeyHex: string } }
-  ), signal: AbortSignal): Promise<void> {
+  ), signal: AbortSignal): Promise<string | void> {
     const item = 'text' in input ? { type: ITEM_TEXT, text_item: { text: input.text } } : {
       type: ITEM_FILE, file_item: { file_name: input.file.name, len: String(input.file.rawSize),
         media: { encrypt_query_param: input.file.downloadParam, aes_key: Buffer.from(input.file.aesKeyHex).toString('base64'), encrypt_type: 1 } },
     }
-    await this.request('/ilink/bot/sendmessage', { method: 'POST', body: {
+    const sent = await this.request('/ilink/bot/sendmessage', { method: 'POST', body: {
       msg: { from_user_id: '', to_user_id: input.toUserId, client_id: input.clientId ?? randomBytes(8).toString('hex'),
         message_type: 2, message_state: 2, context_token: input.contextToken,
         item_list: [item] },
       base_info: { channel_version: ILINK_CHANNEL_VERSION },
     } }, signal)
+    return serverMessageId(sent.message_id)
   }
 
   async getConfig(userId: string, contextToken: string | undefined, signal: AbortSignal): Promise<{ typingTicket?: string }> {

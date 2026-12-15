@@ -26,6 +26,8 @@ export interface ReplyContent {
   readonly text: string
   /** 引用此回复时可以取回的一条详细摘要。 */
   readonly detail?: string
+  /** 渠道生成的摘要编号，与详细摘要一同持久化，发送成功后才可使用。 */
+  readonly detailCode?: string
   readonly files?: readonly FileRef[]
   /** 附加到命令回执的权限，首次发送和恢复投递都会复查。 */
   readonly permissions?: readonly string[]
@@ -112,7 +114,10 @@ export interface ReplyPolicy {
 
 export interface AnswerReader {
   readonly expand: string
-  read(source: string, question: string, sessionId: string): Pick<ReplyContent, 'text' | 'detail'>
+  /** 渠道可支持从引用或手动输入中提取摘要编号。 */
+  expandCode?(message: ChatMessage): string | undefined
+  readonly expandHint?: string
+  read(source: string, question: string, sessionId: string): Pick<ReplyContent, 'text' | 'detail' | 'detailCode'>
 }
 
 export interface ChannelAccessPolicy extends ChannelIdentity {

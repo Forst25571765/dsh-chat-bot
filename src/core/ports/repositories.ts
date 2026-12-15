@@ -1,4 +1,4 @@
-import type { ChatMessage, ReplyAddress } from '../contracts.js'
+import type { ChatMessage, ReplyAddress, ReplyContent } from '../contracts.js'
 import type { BackendSession, TaskOutcome } from './backend.js'
 import type { FileDescriptor, FileOrigin, FileRef, FileScope } from './files.js'
 
@@ -88,7 +88,7 @@ export interface CommandRecord {
   readonly permissions?: readonly string[]
 }
 
-export interface OutboxRecord {
+export interface OutboxRecord extends ReplyContent {
   readonly ownerWorkspace?: string
   readonly id: string
   readonly routeKey: string
@@ -96,13 +96,9 @@ export interface OutboxRecord {
   readonly interactionId?: string
   readonly message: ChatMessage
   readonly address?: ReplyAddress
-  readonly text: string
-  readonly files?: readonly FileRef[]
   readonly kind: 'result' | 'interaction' | 'notice' | 'command' | 'detail' | 'page'
-  readonly detail?: string
   /** 兼容已送达的旧分页消息，引用时转为读取原任务的详细摘要。 */
   readonly nextOffset?: number
-  readonly permissions?: readonly string[]
   readonly historyScope?: 'all' | 'own_bot'
   readonly state: 'ready' | 'sending' | 'sent' | 'unknown' | 'expired' | 'blocked'
 }

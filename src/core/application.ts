@@ -114,7 +114,8 @@ export class BotApplication {
     const { commands, store } = this.options
     const parsed = commands.parse(message.text)
     if (parsed.kind !== 'text' || hasIncomingFiles || message.attachments?.length || message.replyToMessageId || this.attachmentReference(message)) return parsed
-    if (this.delivery.details.reader(message)?.expand === message.text.trim()) return { kind: 'expand' as const }
+    const reader = this.delivery.details.reader(message)
+    if (reader && (reader.expand === message.text.trim() || reader.expandCode?.(message))) return { kind: 'expand' as const }
     if (!['确认', '取消'].includes(message.text.trim()) || message.chatType !== 'direct') return parsed
     const event = store.getEvent(requestIdFor(message))
     const args = event ? (event.commandId === 'interaction.input' ? event.args : undefined) : this.services.interactions.workspaceEditReply(message)
@@ -281,6 +282,7 @@ export class BotApplication {
     const historyScope = typeof result === 'string' ? undefined : result.historyScope
     const item = store.enqueueOutbox({ id, routeKey: key, message, address: context?.replyAddress ?? record.replyAddress,
       taskId: record.taskId, files, historyScope, detail: typeof result === 'string' ? undefined : result.detail,
+      detailCode: typeof result === 'string' ? undefined : result.detailCode,
       ownerWorkspace: typeof result === 'string' ? undefined : result.ownerWorkspace,
       text: files?.length && !text ? '' : this.delivery.format(text, router.currentSession(key)?.sessionId ?? '原会话', message),
       kind: 'command', state: 'ready', permissions })

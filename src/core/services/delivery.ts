@@ -64,7 +64,7 @@ export class DeliveryService {
       if (results?.length) links.push('本版结果 ' + codes(results))
       if (links.length) text = [...links, text].join('\n')
     }
-    return answer ? { text, detail: answer.detail }
+    return answer ? { text, detail: answer.detail, detailCode: answer.detailCode }
       : { text: this.format(text, task.session.sessionId, task.message, outcome.state === 'completed' ? 'answer' : 'notice') }
   }
 

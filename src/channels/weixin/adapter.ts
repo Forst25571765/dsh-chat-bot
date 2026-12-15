@@ -17,7 +17,7 @@ export class WeixinAdapter implements ChannelAdapter {
   readonly sendFiles?: ChannelAdapter['sendFiles']
   readonly replyPolicy: ReplyPolicy
   readonly canReply?: (address: ReplyAddress, signal: AbortSignal) => boolean | Promise<boolean>
-  readonly restore?: (address: ReplyAddress) => (text: string) => Promise<void>
+  readonly restore?: (address: ReplyAddress) => Delivery['reply']
   private signal: AbortSignal = AbortSignal.abort()
 
   constructor(private readonly config: WeixinConfig, private readonly client: WeixinClient, private readonly options: WeixinAdapterOptions = {}) {
@@ -49,9 +49,14 @@ export class WeixinAdapter implements ChannelAdapter {
         if (client.canReply && !await client.canReply(target, this.signal)) {
           throw new BotError('REPLY_EXPIRED', '微信客户端拒绝恢复该回复上下文。')
         }
-        await client.sendText(target, text, this.signal)
+        return this.sendText(target, text, this.signal)
       }
     }
+  }
+
+  private async sendText(target: WeixinReplyTarget, value: string, signal: AbortSignal) {
+    const id = await this.client.sendText(target, value, signal)
+    if (typeof id === 'string' && id) return { referenceIds: ['id:' + id] }
   }
 
   private resolveStoredTarget(address: ReplyAddress, dynamicLiveness: boolean): { readonly target: WeixinReplyTarget; readonly expired: boolean } {
@@ -98,7 +103,7 @@ export class WeixinAdapter implements ChannelAdapter {
           ...prepared.delivery,
           reply: async value => {
             stopTyping()
-            await prepared.delivery.reply(value)
+            return prepared.delivery.reply(value)
           },
         }
         const operation = Promise.resolve().then(() => receive(delivery))
@@ -140,9 +145,10 @@ export class WeixinAdapter implements ChannelAdapter {
         message: { platform: 'weixin', botId: this.config.botId, chatType: 'direct', chatId: target.userId,
           senderId: event.senderId, messageId: event.messageId, text: text ?? '',
           ...(quotedText ? { quotedText } : {}),
+          ...(event.quotedMessageId ? { quotedReplyId: 'id:' + event.quotedMessageId } : {}),
           ...(event.attachments?.length ? { attachments: event.attachments.map(file => ({ id: file.id })) } : {}) },
         replyAddress,
-        reply: async value => { await this.client.sendText(target, value, signal) },
+        reply: value => this.sendText(target, value, signal),
       },
     }
   }

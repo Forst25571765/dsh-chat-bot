@@ -58,7 +58,7 @@ export async function setupBot(t, options = {}) {
   const integration = { host, interactions: bridge, ownerDeliveries: options.ownerDeliveries }
   const gateway = new DshHostGateway(host, host.workspaces, store, integration, options.dshFiles)
   const qq = new FakeChannel('qq', 'qq-app')
-  const weixin = new FakeChannel('weixin', 'wx-app')
+  const weixin = options.weixinAdapter?.(store) ?? new FakeChannel('weixin', 'wx-app')
   const policies = options.policies ?? [qq, weixin].map(channel => ({ ...channel.identity,
     ownerUserId: 'alice', allowedUserIds: ['alice', 'bob'], allowedGroupIds: ['group'], adminUserIds: [] }))
   const bindings = options.onlyWeixin ? [{ ...weixin.identity, adapter: weixin, authorization: policies.find(policy => policy.platform === 'weixin') }]
@@ -71,7 +71,8 @@ export async function setupBot(t, options = {}) {
     log: { info() {}, warn: value => logs.push(value), error: value => logs.push(value) } })
   const access = integration.access = new HostAccess(host, store, bot.auth)
   const running = bot.run(controller.signal)
-  await Promise.all(bindings.map(binding => binding.adapter.started.promise))
+  await Promise.all(bindings.map(({ adapter, platform, accountId }) => adapter.started?.promise
+    ?? until(() => bot.channels.available({ platform, botId: accountId }))))
   let closed = false
   const shutdown = async () => {
     if (closed) return

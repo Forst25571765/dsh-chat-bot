@@ -133,13 +133,15 @@ QQ_REPLY_TTL_MS=240000
 
 每条消息前台最多等待 120 秒，可将 `CHAT_BOT_TIMEOUT_MS` 调为 1000～600000 毫秒。超时后后台继续查询，宿主继续保存完整回答。
 
-QQ 私聊把 DSH 回答中的 Markdown 标题和加粗显示为普通文字。短回答直接显示，表格按行展示并保留列名。超过 360 字的长分析先发一条短摘要，优先选取原回答的结论，最多 150 字。
+QQ 和微信私聊把 DSH 回答中的 Markdown 标题和加粗显示为普通文字。短回答直接显示，表格按行展示并保留列名。超过 360 字的长分析先发一条短摘要，优先选取原回答的结论，最多 150 字。
 
-有更多要点时，长按那条摘要，选「回复」并发送「展开」。Shiki 会用一条最多 360 字的详细摘要补充原文里的依据、限制或下一步。两层摘要都从同一份回答提取，引用之前的摘要也能看对应的详情。只有零散文字、难以提取要点时会标为「节选」。完整回答保存在 DSH 原会话，发送 `/result [任务ID]` 也可以从 QQ 重看任务摘要。
+有更多要点时，在 QQ 回复那条摘要，或在微信长按摘要选择「引用」，发送 `展开`。Shiki 会用一条最多 360 字的详细摘要补充原文里的依据、限制或下一步。两层摘要都从同一份回答中提取，展开不会再次调用模型。只有零散文字、难以提取要点时会标为「节选」。完整回答保存在 DSH 原会话，发送 `/result [任务ID]` 可以重看任务摘要，也可以引用这条结果展开。
 
-代码、差异和明确要求逐字展示的原文，1000 个 Unicode 字符以内整条原样发送，更长时提供可复制完整原文的 DSH 会话 ID。文件修改确认会在同一条消息中显示完整差异。
+微信可展开的消息还带有 10 位编号。例如，收到 `【摘要 A13C592F80】` 后，也可以直接发送 `展开 A13C592F80`。引用缺少消息 ID 时，Bot 会尝试从被引用的文字或标题中读取编号。若无法确定是哪条摘要，Bot 会提示手动输入编号。只能在原聊天和原工作区展开本人已收到的摘要，重启后仍可用。
 
-恢复只使用原聊天的被动回复地址和消息 ID，不自动转为主动推送。`QQ_REPLY_TTL_MS` 是本地时效预算，默认 240000 毫秒，可设置 1000～300000；实际有效性仍由 QQ 平台决定。上下文过期、历史记录缺少回复地址、当前授权撤销或路由策略不匹配时，不自动发送。`/result` 默认仅 Bot 管理员可用，按命令开放后普通用户也可在原聊天取回本人的文字结果；文件发送仍须声明相应权限。有效交互回答和停止命令会刷新该任务的回复地址，最终结果仍回到同一个聊天。
+代码、差异和明确要求逐字展示的原文不会自动生成摘要。QQ 在 1000 个 Unicode 字符以内整条发送，更长时提供 DSH 会话 ID。微信超过 2000 个字符时保留前 1800 个字符，并提示前往 DSH 查看完整内容。
+
+恢复只使用原聊天的被动回复地址和消息 ID，不自动转为主动推送。`QQ_REPLY_TTL_MS` 是本地时效预算，默认 240000 毫秒，可设置 1000～300000；实际有效性仍由 QQ 平台决定。上下文过期、历史记录缺少回复地址、当前授权撤销或路由策略不匹配时，不自动发送。普通用户默认可用 `/result` 在原聊天取回本人的文字结果。文件发送仍须具有相应权限。有效交互回答和停止命令会刷新该任务的回复地址，最终结果仍回到同一个聊天。
 
 ### 多渠道装配与授权
 
@@ -285,8 +287,8 @@ import { createWeixinAdapter, createClawBotWeixinClient, type WeixinClient } fro
 | --- | --- |
 | `WeixinConfig` | 保存已绑定账号的 `botId`、`baseURL` 和个人凭据引用 `tokenRef`。 |
 | `WeixinReplyTarget` | 保留目标用户、入站 `contextToken` 与 `receivedAt`，供原路回复与动态时效检查使用。 |
-| `WeixinTextMessage` | 统一私聊文字、发送者、原消息 ID 和回复上下文。 |
-| `WeixinClient` | 持续接收消息的 `listen`、回复文字的 `sendText`、可选 `canReply` 有效性校验和 `startTyping` 输入态提示，均接收 `AbortSignal`。 |
+| `WeixinTextMessage` | 统一私聊文字、发送者、原消息 ID、引用文本、被引用消息的服务端 ID 和回复上下文。 |
+| `WeixinClient` | 持续接收消息的 `listen`、回复文字的 `sendText`、可选 `canReply` 有效性校验和 `startTyping` 输入态提示，均接收 `AbortSignal`。`sendText` 可以返回服务端消息 ID，未返回 ID 时仍支持按编号展开。 |
 | `ClawBotWeixinClient` | 基于 iLink HTTPS JSON 协议实现扫码后长轮询（`getupdates`）、游标持久化、退避重连、`errcode -14` 停机、`sendmessage` 校验、`sendtyping` 输入态和同用户新鲜 `contextToken` 兜底。 |
 | `WeixinLocalStore` | 按账号摘要隔离保存 `0o600` 凭据和同步游标至 `$DSH_HOME/plugins/dsh-chat-bot/weixin/`。 |
 | `createWeixinAdapter` | 将 `WeixinClient` 接入公共 `ChannelAdapter`，负责私聊排版（`weixinReplyPolicy`）、输入态生命周期与私有上下文恢复。 |
@@ -301,7 +303,9 @@ npm run weixin:echo
 
 `npm run weixin:login` 在终端渲染二维码，确认后把 `botId`、`baseURL`、`botToken` 与扫码 `ownerUserId` 写入本机私有目录；设置 `WEIXIN_DEBUG_PROTOCOL=1` 可输出不含令牌与正文的接口调试摘要。`dsh web` 启动时若未显式设置 `CHAT_BOT_CHANNELS` 且未设 `WEIXIN_ENABLED=0`，会自动加载已扫码账号，`.env` 中对应变量可覆盖默认值；外部仍可通过 `weixinClientFactory` 或 `botChannelFactories` 注入自定义客户端。
 
-当前适配器范围为私聊消息（含文本、语音转写文字、图片与文档附件入站、引用消息上下文及私聊 `/ws` 工作区读写编辑）；入站图片与文件在核心鉴权后按需从 iLink CDN 下载并经 AES-128-ECB 解密，接入 DSH 原生看图与 `read_attachment` 工具。`ClawBotWeixinClient` 默认按 `150000` 毫秒（可通过 `WEIXIN_REPLY_TTL_MS` 调整）校验 `contextToken` 有效性，原令牌过期时优先借用同一用户最近一次入站消息的新鲜 `contextToken` 送达，均过期则标为 `expired` 交由 `/result` 取回。主人可用 `/files 短码` 取回文件。内置客户端通过 iLink 申请上传地址、加密上传至 CDN，再发送文件消息，参见腾讯的[上传实现](https://github.com/Tencent/openclaw-weixin/blob/main/src/cdn/upload.ts)和[文件消息实现](https://github.com/Tencent/openclaw-weixin/blob/main/src/messaging/send.ts)。群聊与引用展开留待后续扩展。
+当前适配器范围为私聊消息（含文本、语音转写文字、图片与文档附件入站、引用消息上下文及私聊 `/ws` 工作区读写编辑）；入站图片与文件在核心鉴权后按需从 iLink CDN 下载并经 AES-128-ECB 解密，接入 DSH 原生看图与 `read_attachment` 工具。`ClawBotWeixinClient` 默认按 `150000` 毫秒（可通过 `WEIXIN_REPLY_TTL_MS` 调整）校验 `contextToken` 有效性，原令牌过期时优先借用同一用户最近一次入站消息的新鲜 `contextToken` 送达，均过期则标为 `expired` 交由 `/result` 取回。主人可用 `/files 短码` 取回文件。内置客户端通过 iLink 申请上传地址、加密上传至 CDN，再发送文件消息，参见腾讯的[上传实现](https://github.com/Tencent/openclaw-weixin/blob/main/src/cdn/upload.ts)和[文件消息实现](https://github.com/Tencent/openclaw-weixin/blob/main/src/messaging/send.ts)。当前不支持微信群聊。
+
+微信引用展开优先匹配成功发送后返回的 `message_id` 和入站 `ref_msg.svr_id`，兼容 `ref_msg.message_item.msg_id`。仅凭本地 `client_id` 或最近一条回答无法定位。字段可参考腾讯的 [iLink 接口类型](https://github.com/Tencent/openclaw-weixin/blob/v2.4.9/src/api/types.ts)和[引用消息处理](https://github.com/Tencent/openclaw-weixin/blob/v2.4.9/src/messaging/inbound.ts)。
 
 ### 文件接口与接入边界
 
@@ -475,7 +479,7 @@ import type { DshGateway } from 'dsh-chat-bot/gateway'
 
 CI 在 push 和 pull request 时分别使用 Linux、Windows 执行 `npm ci` 和 `npm run check`，npm 版本从项目声明读取。基础检查不注入真实密钥，不连接 QQ 或付费模型；真实网络联调单独进行。
 
-日常开发使用模拟 QQ 客户端及按固定宿主协议实现的测试替身，验证会话隔离、队列、重启、提交不确定和发送不确定状态。真实模型验收固定一套模型配置，检查任务状态、工具调用和回复归属，不要求不同模型生成相同措辞。发布前由指定联调环境验证 QQ 私聊、群 @、断线恢复及目标 DSH 版本的插件加载和卸载。
+日常开发使用模拟 QQ 客户端、模拟微信 iLink HTTP 响应及按固定宿主协议实现的测试替身，验证会话隔离、队列、重启、提交不确定和发送不确定状态。真实模型验收固定一套模型配置，检查任务状态、工具调用和回复归属，不要求不同模型生成相同措辞。发布前由指定联调环境验证 QQ 私聊、群 @、断线恢复及目标 DSH 版本的插件加载和卸载。
 
 安装宿主后可运行 `npm run build`，再执行 `npm run check:host -- /absolute/path/to/node_modules/@deepseek-ai/dsh`。该检查在临时 `DSH_HOME` 中启动固定版本宿主，监听随机本地端口，使用内存模型，验证加载卸载、多轮历史、会话切换、主人新建原生会话、附件工具确认和 `present` 交付、任务控制、原生交互、数据库恢复，以及无 QQ 的微信装配、扩展命令、记忆注入和可选文件桥；结束后清理数据。无需 QQ 或模型凭据，不发起外部模型请求。普通 `npm run check` 与 CI 不依赖全局宿主。
 

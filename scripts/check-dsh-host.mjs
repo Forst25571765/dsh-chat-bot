@@ -271,6 +271,8 @@ class Adapter extends LlmAdapter {
       const agent = ctx.agents.requireInitiator()
       const decision = await agent.ctx.get('approval').request({ agent, toolName: 'smoke-tool', reason: '确认内存中的测试操作', signal: options.signal })
       text = 'real-host-approval-' + decision
+    } else if (input === 'weixin-summary-smoke') {
+      text = '分析背景。'.repeat(90) + '\n\n结论：配置需要更新。\n\n依据：启动日志有 3 次重试。'
     } else if (input === 'question-smoke-input') {
       const agent = ctx.agents.requireInitiator()
       const answer = await agent.ctx.get('userQuestions').ask({ agent, signal: options.signal,
@@ -467,9 +469,9 @@ try {
   let wxPlugin = ctx.plugin(plugin)
   await wxPlugin.inertia
   await waitFor(() => wxReceive)
-  const wxSend = async (text, messageId, attachments, senderId = 'alice') => {
+  const wxSend = async (text, messageId, attachments, senderId = 'alice', quotedText) => {
     const before = wxSent.length
-    await wxReceive({ senderId, messageId, text, attachments, replyTarget: { userId: senderId, contextToken: 'private-smoke-context' } })
+    await wxReceive({ senderId, messageId, text, attachments, quotedText, replyTarget: { userId: senderId, contextToken: 'private-smoke-context' } })
     await waitFor(() => wxSent.length > before)
     await delay(5)
     return wxSent.at(-1)
@@ -493,8 +495,18 @@ try {
   assert.equal(operationCalls, 0)
   assert.equal(roleChecks.at(-1).visible, false, '普通会话不应显示操作工具')
   const ordinaryHelp = await wxSend('/help', 'ordinary-command', undefined, 'bob')
-  for (const command of ['/help', '/new', '/status', '/stop', '/result']) assert.ok(ordinaryHelp.includes(command))
-  assert.doesNotMatch(ordinaryHelp, /\/(input|memory|history|ws)\b/)
+  for (const command of ['/help', '/new', '/status', '/result']) assert.ok(ordinaryHelp.includes(command), ordinaryHelp)
+  // 该测试渠道显式限制 permissions，未授予 task.stop。
+  assert.doesNotMatch(ordinaryHelp, /\/(stop|input|memory|history|ws)\b/)
+  assert.match(await wxSend('/stop', 'ordinary-stop-denied', undefined, 'bob'), /没有执行该操作的权限/)
+  const summary = await wxSend('weixin-summary-smoke', 'ordinary-summary', undefined, 'bob')
+  assert.match(summary, /【摘要 [0-9A-F]{10}】[\s\S]*配置需要更新/)
+  const detail = await wxSend('展开', 'ordinary-expand', undefined, 'bob', summary)
+  assert.match(detail, /^详细摘要[\s\S]*启动日志有 3 次重试/)
+  const repeated = await wxSend('/result', 'ordinary-result', undefined, 'bob')
+  const code = /【摘要 ([0-9A-F]{10})】/.exec(repeated)?.[1]
+  assert.ok(code, repeated)
+  assert.equal(await wxSend('展开 ' + code, 'ordinary-expand-code', undefined, 'bob'), detail)
   assert.equal(await wxSend('approval-smoke-input', 'ordinary-approval', undefined, 'bob'), 'real-host-approval-rejected')
   assert.match(await wxSend('\\new', 'ordinary-new', undefined, 'bob'), /已切换/)
   assert.match(await wxSend('\\admin add bob', 'unregistered-admin'), /未注册或已停用/)
@@ -788,7 +800,7 @@ try {
     assert.deepEqual(readdirSync(directory), [])
   } finally { expiredTasks.close() }
 
-  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证工作区读写、原生会话新建与接续、附件处理、工具确认、present 交付、群内共享及清理。')
+  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证命令权限、微信摘要展开、工作区读写、原生会话新建与接续、附件处理、工具确认、present 交付、群内共享及清理。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1
