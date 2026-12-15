@@ -12,26 +12,48 @@ const policies = () => [['qq', 'qq-app'], ['weixin', 'wx-app']].map(([platform, 
   ownerUserId: 'alice', publicChat: true, allowedUserIds: [], allowedGroupIds: ['group'], adminUserIds: [] }))
 const signal = new AbortController().signal
 
-test('命令访问配置校验角色与稳定 ID，默认仅 new 开放，停用优先于开放', () => {
+test('命令访问配置校验角色与稳定 ID，默认开放帮助、新建和本人任务命令，停用优先于开放', () => {
   const config = readCoreBotConfig({ CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_COMMANDS: '{"access":{"help":"user"}}' })
   assert.equal(config.commands.access.help, 'user')
   for (const access of [null, [], 'user', { help: 'public' }, { '': 'user' }]) {
     assert.throws(() => readCoreBotConfig({ CHAT_BOT_WORKSPACE_ID: 'w1', CHAT_BOT_COMMANDS: JSON.stringify({ access }) }), /access/)
   }
   const registry = createCommandRegistry()
-  const userEntryPoints = ['session.new', 'session.history', 'session.resume']
+  const publicCommands = ['help', 'session.new', 'task.status', 'task.stop', 'task.result']
+  const userEntryPoints = [...publicCommands, 'session.history', 'session.resume']
   for (const command of registry.list()) assert.equal(command.access, userEntryPoints.includes(command.id) ? 'user' : 'admin')
   const authorization = new AuthorizationService('test', policies)
   const ordinary = message({ botId: 'qq-app', ...user() })
-  for (const id of userEntryPoints) assert.equal(authorization.commandAllowed(ordinary, registry.get(id)), id === 'session.new')
+  for (const id of userEntryPoints) assert.equal(authorization.commandAllowed(ordinary, registry.get(id)), publicCommands.includes(id))
   assert.throws(() => createCommandRegistry({ access: { typo: 'user' } }), /已注册/)
   assert.throws(() => registry.register({ id: 'bad', name: 'bad', description: 'bad', access: 'public', execution: 'control', execute() {} }))
   assert.equal(createCommandRegistry({ access: { help: 'user' }, disabled: ['help'] }).get('help'), undefined)
 })
 
+test('默认帮助和三个任务命令仅在原账号、原聊天向提交者开放本人任务', async t => {
+  const context = await setupBot(t, { policies: policies() })
+  context.host.onTurn = async () => ({ text: '本人任务完成' })
+  for (const channel of [context.qq, context.weixin]) {
+    const other = channel === context.qq ? context.weixin : context.qq
+    await channel.publish(user({ text: '提问', messageId: 'own' }))
+    const id = context.host.prompts.at(-1).requestId.slice(-12)
+    for (const [name, expected] of [['status', /已完成/], ['stop', /已完成/], ['result', /本人任务完成/]]) {
+      const command = user({ messageId: name + '-own', text: '/' + name + ' ' + id })
+      await channel.publish(command)
+      assert.match(channel.sent.at(-1).text, expected)
+      for (const [target, scope] of [[channel, { senderId: 'eve', chatId: 'eve' }], [other, {}]]) {
+        await target.publish({ ...command, ...scope, messageId: name + '-foreign-' + channel.identity.platform })
+        assert.match(target.sent.at(-1).text, /没有找到/)
+      }
+    }
+  }
+  assert.equal(context.host.prompts.length, 2)
+  assert.equal(context.host.cancellations.length, 0)
+})
+
 test('公开帮助与查询使用同一策略，重命名和别名不改变权限，QQ 与微信均生效', async t => {
   const context = await setupBot(t, { policies: policies(), config: { commands: {
-    access: { help: 'user', 'task.status': 'user' }, names: { help: 'usage', 'task.status': 'state' }, aliases: { help: ['h'], 'task.status': ['s'] },
+    access: { 'task.result': 'admin', 'task.stop': 'admin' }, names: { help: 'usage', 'task.status': 'state' }, aliases: { help: ['h'], 'task.status': ['s'] },
   } } })
   await context.qq.publish(user({ text: '\\h', messageId: 'help' }))
   assert.match(context.qq.sent.at(-1).text, /\/usage/)
@@ -63,7 +85,7 @@ test('new 也可通过统一策略收紧，不再保留绕过配置的特殊入�
 })
 
 test('开放停止命令只允许停止本人任务，不提升角色或泄漏业务能力', async t => {
-  const context = await setupBot(t, { policies: policies(), config: { commands: { access: { 'task.stop': 'user' } } } })
+  const context = await setupBot(t, { policies: policies() })
   await context.qq.publish({ messageId: 'owner-task' })
   const ownerId = context.host.prompts.at(-1).requestId
   const finish = deferred(); t.after(() => finish.resolve())

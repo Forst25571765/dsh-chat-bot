@@ -145,7 +145,7 @@ QQ 私聊把 DSH 回答中的 Markdown 标题和加粗显示为普通文字。�
 
 保留原 QQ 环境变量即可沿用现有部署。需要多个账号时，设置 `CHAT_BOT_CHANNELS` 为 JSON 数组，每项分别声明 `platform`、`accountId`、用户/群白名单、管理员、群策略与可选操作权限。QQ 的 `secretEnv` 指向保存密钥的环境变量名；微信默认使用内置 ClawBot 客户端（也可注入自定义客户端工厂）。完整示例见 [.env.example](./.env.example)。设置数组后以数组为准，`[]` 表示停用全部渠道。
 
-所有渠道均检查注册来源与账号身份；两个平台相同的用户 ID 文本不会互相授权。渠道项使用 ownerUserId 指定主人、publicChat 控制公开普通对话。默认普通用户只可对话和新建本人会话；其他命令可通过注册声明或部署配置逐条开放，别名共用原命令的访问规则。查询、停止、取回结果和回答交互继续核对原聊天与任务提交者。
+所有渠道均检查注册来源与账号身份；两个平台相同的用户 ID 文本不会互相授权。渠道项使用 ownerUserId 指定主人、publicChat 控制公开普通对话。已获准的普通用户默认可对话、查看帮助、新建会话并管理本人任务。其他命令可通过注册声明或部署配置逐条开放，别名共用原命令的访问规则。查询、停止、取回结果和回答交互继续核对原聊天与任务提交者。
 
 管理员名单只从部署配置读取，不提供聊天命令增删。QQ 在本机 `.env` 中设置 `QQ_OWNER_USER_ID` 为主人、`QQ_ADMIN_USER_IDS=用户OpenID1,用户OpenID2` 为额外管理员；额外名单留空时只有主人。微信对应 `WEIXIN_OWNER_USER_ID` 和 `WEIXIN_ADMIN_USER_IDS`；使用 `CHAT_BOT_CHANNELS` 时配置每个渠道账号的 `ownerUserId`、`adminUserIds`。修改后重启实例生效。仓库的 `.env.example` 只保存模板，真实身份名单保存在本机 `.env`。
 
@@ -159,10 +159,10 @@ DSH 使用同一个模型和 Preset，在 Agent 作用域限制工具并安装�
 
 默认同时支持 `/` 和反斜杠，例如 `/new`、`\new`。`CHAT_BOT_COMMAND_PREFIXES` 可覆盖前缀，`CHAT_BOT_COMMANDS` 可以按稳定命令 ID 调整名称、别名、停用及 access；重命名不会改变权限。未知命令返回提示，重复前缀如 `//new` 则把 `/new` 当普通文本交给模型，仍受工具执行限制。
 
-命令的 `access` 支持 `user`（已通过渠道准入的普通用户及管理员）和 `admin`（仅管理员），省略时为 `admin`。`session.new` 支持普通用户，`session.history` 和 `session.resume` 还须通过私聊历史授权。部署配置优先于注册默认值，修改后重启。例如向普通用户开放帮助和本人任务查询，同时保留停止命令仅管理员可用：
+命令的 `access` 支持 `user`（已通过渠道准入的普通用户及管理员）和 `admin`（仅管理员），省略时为 `admin`。`help`、`session.new`、`task.status`、`task.stop` 和 `task.result` 默认开放给普通用户。`session.history` 和 `session.resume` 还须通过私聊历史授权。部署配置优先于注册默认值，修改后重启。如需将停止命令收紧为仅管理员可用，可按下例设置。
 
 ```dotenv
-CHAT_BOT_COMMANDS='{"access":{"session.new":"user","help":"user","task.status":"user","task.stop":"admin"}}'
+CHAT_BOT_COMMANDS='{"access":{"task.stop":"admin"}}'
 ```
 
 配置必须使用已注册的稳定 ID；`disabled` 优先于开放规则。执行、帮助展示、命令提示及待发回执恢复使用同一策略，收紧或停用后不再投递对应的旧命令回执，已执行的副作用不会重复运行。命令所声明的 `permissions` 通过仅适用于原用户、原聊天、原消息的授权服务视图使用，不授予普通会话全局能力；未声明的额外能力仍会拒绝。开放停止或取回结果仍仅限本人任务，开放记忆写入仍不能修改管理员维护的群记忆。
@@ -208,7 +208,7 @@ Bot 主人可以在私聊（QQ 与微信）中使用以下工作区命令。
 
 编辑使用额外工作区的文字会话。默认工作区管理员会话沿用宿主的原生工具，附件会话继续按只读权限处理。显式配置渠道 `permissions` 时，编辑需要 `chat.submit`、`task.read`、`workspace.select`、`workspace.edit` 和 `interaction.answer`。文字确认复用已启用的 `interaction.input`。预览过期或宿主重启后，重新发送修改请求即可。
 
-默认除 `/new` 外，下表命令均限 Bot 管理员；可通过命令 access 逐条开放或收紧。命令只对当前工作区、机器人、聊天及成员范围生效，每次重新检查身份与归属。任务 ID 可以使用 `/status` 显示的 12 位末尾标识或完整请求 ID；省略时定位当前范围中本人最近任务。管理员不能直接控制他人的任务。
+下表中 `/help`、`/new`、`/status`、`/stop`、`/result` 默认对所有获准用户开放，其余命令默认限 Bot 管理员。可通过命令 `access` 逐条调整。命令只对当前工作区、机器人、聊天及成员范围生效，每次重新检查身份与归属。任务 ID 可以使用 `/status` 显示的 12 位末尾标识或完整请求 ID；省略时定位当前范围中本人最近任务。管理员不能直接控制他人的任务。
 
 | 命令 | 行为 |
 | --- | --- |

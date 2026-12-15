@@ -10,13 +10,13 @@ const policies = () => [['qq','qq-app'],['weixin','wx-app']].map(([platform,acco
   ownerUserId: 'alice', publicChat: true, allowedUserIds: [], allowedGroupIds: ['group'], adminUserIds: [] }))
 const user = (id, overrides = {}) => ({ senderId: id, chatId: id, ...overrides })
 
-test('公开普通用户可聊天及反斜杠 new，其余命令和自定义命令仅管理员可用', async t => {
+test('普通用户可新建会话，记忆、交互和未开放的扩展命令仍限管理员', async t => {
   let customCalls = 0
   const context = await setupBot(t, { policies: policies(), commands: [{ id: 'test.secret', name: 'secret', aliases: ['hidden'],
     description: '管理员扩展', execution: 'control', execute() { customCalls++; return 'secret' } }] })
   await context.qq.publish(user('stranger', { text: '你好', messageId: 'plain' }))
   const first = context.host.prompts[0].sessionId
-  for (const [index, text] of ['/help', '/status', '/stop', '/result', '/remember x', '/memory', '/forget x', '/input x y', '\\hidden'].entries()) {
+  for (const [index, text] of ['/remember x', '/memory', '/forget x', '/input x y', '\\hidden'].entries()) {
     await context.qq.publish(user('stranger', { text, messageId: 'denied-'+index }))
     assert.match(context.qq.sent.at(-1).text, /管理员/)
   }
@@ -49,12 +49,14 @@ test('聊天不能修改管理员名单，配置角色变更隔离会话并按�
   assert.match(context.qq.sent.at(-1).text, /显示可用命令/)
   assert.doesNotMatch(context.qq.sent.at(-1).text, /[\\/]admin/)
   await context.weixin.publish(user('bob', { text: '/help', messageId: 'other-platform' }))
-  assert.match(context.weixin.sent.at(-1).text, /管理员/)
+  assert.match(context.weixin.sent.at(-1).text, /\/status/)
+  assert.doesNotMatch(context.weixin.sent.at(-1).text, /\/memory/)
   context.policies[0].adminUserIds = []
   await context.qq.publish(user('bob', { messageId: 'restricted-again' }))
   assert.equal(context.host.prompts.at(-1).sessionId, restricted)
   await context.qq.publish(user('bob', { text: '/help', messageId: 'denied-again' }))
-  assert.match(context.qq.sent.at(-1).text, /管理员/)
+  assert.match(context.qq.sent.at(-1).text, /\/status/)
+  assert.doesNotMatch(context.qq.sent.at(-1).text, /\/memory/)
 })
 
 test('QQ 与微信管理员分别从部署名单加载，重新加载配置后按新名单判断身份', () => {

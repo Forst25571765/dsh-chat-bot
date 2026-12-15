@@ -4,7 +4,7 @@ import type { CommandContext } from '../core/commands/types.js'
 
 export function registerTaskCommands(registry: CommandRegistry<CommandContext>): void {
   for (const [name, description] of [['status', '查询'], ['stop', '停止'], ['result', '取回结果']] as const) {
-    registry.register({ id: 'task.' + name, name, usage: '[任务ID]', description,
+    registry.register({ id: 'task.' + name, name, access: 'user', usage: '[任务ID]', description,
       permissions: [name === 'stop' ? 'task.stop' : 'task.read'], execution: 'control', async execute(context) {
         if (/\s/.test(context.args)) throw new BotError('USAGE', '任务命令仅接受一个可选的任务 ID。')
         const task = name === 'stop'

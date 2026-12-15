@@ -492,14 +492,16 @@ try {
   assert.equal(await wxSend('role-tool-smoke', 'ordinary-tool', undefined, 'bob'), 'operation-denied')
   assert.equal(operationCalls, 0)
   assert.equal(roleChecks.at(-1).visible, false, '普通会话不应显示操作工具')
-  assert.match(await wxSend('/help', 'ordinary-command', undefined, 'bob'), /管理员/)
+  const ordinaryHelp = await wxSend('/help', 'ordinary-command', undefined, 'bob')
+  for (const command of ['/help', '/new', '/status', '/stop', '/result']) assert.ok(ordinaryHelp.includes(command))
+  assert.doesNotMatch(ordinaryHelp, /\/(input|memory|history|ws)\b/)
   assert.equal(await wxSend('approval-smoke-input', 'ordinary-approval', undefined, 'bob'), 'real-host-approval-rejected')
   assert.match(await wxSend('\\new', 'ordinary-new', undefined, 'bob'), /已切换/)
   assert.match(await wxSend('\\admin add bob', 'unregistered-admin'), /未注册或已停用/)
   await wxPlugin.dispose()
   assert.equal(wxListening, false)
   wxReceive = undefined
-  process.env.CHAT_BOT_COMMANDS = JSON.stringify({ access: { help: 'user', 'task.status': 'user', 'smoke.ping': 'user', 'memory.remember': 'user' },
+  process.env.CHAT_BOT_COMMANDS = JSON.stringify({ access: { 'task.stop': 'admin', 'task.result': 'admin', 'smoke.ping': 'user', 'memory.remember': 'user' },
     names: { help: 'usage' }, aliases: { help: ['h'] } })
   wxPlugin = ctx.plugin(plugin)
   await wxPlugin.inertia
