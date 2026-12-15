@@ -255,7 +255,7 @@ Bot 主人可以在私聊（QQ 与微信）中使用以下工作区命令。
 
 文件清单只包含当前渠道账号、主人私聊、话题和工作区内的文件。跨工作区接续以原生会话实际所属的工作区为准。该工作区须为默认工作区或已授权的额外工作区。`#短码` 处理要求还须匹配当前会话。短码随文件失效，默认保留期见下方文件接口说明。模型处理失败仍可取回已保存的有效原件。任务完成和 `/result` 只回复文字和取回入口。QQ 需具备私聊文件发送权限，微信需有效的回复上下文。
 
-群聊（包括主人）、其他用户私聊（包括管理员）、未选中原生会话时的附件，以及之前的只读附件讨论都保留原权限。启用后，`/files` 的命令 ID 为 `owner.files`。若设置了渠道权限上限，完整流程需要 `session.reset`、`history.read`、`session.resume`、`chat.submit`、`task.read`、`file.write`、`file.read`、`file.send` 和 `interaction.answer`。额外工作区还需 `workspace.select`。
+群聊（包括主人）、其他用户私聊（包括管理员）、未选中原生会话时的附件，以及之前的只读附件讨论都保留原权限。启用后，`/file` 是 `/files` 的默认别名，列表、分页和取回均可使用。两者共用 `owner.files` 的权限和停用配置。为该 ID 自定义 `aliases` 会替换默认别名。若设置了渠道权限上限，完整流程需要 `session.reset`、`history.read`、`session.resume`、`chat.submit`、`task.read`、`file.write`、`file.read`、`file.send` 和 `interaction.answer`。额外工作区还需 `workspace.select`。
 
 **原生会话可使用项目工具。** 内置文件桥为每个任务建立工作副本，不能靠副本隔离项目文件。首次处理附件起，该会话的 Bot 回合及后续追问调用 `read_attachment` 和 `present` 以外的工具时，需要主人核对参数并发送 `/input <交互ID> 确认` 或 `/input <交互ID> 取消`。宿主额外审批可能再次要求确认。超时、停用 `/input` 或问题超过 1000 个字符时拒绝操作。电脑端发起的回合沿用宿主策略。
 

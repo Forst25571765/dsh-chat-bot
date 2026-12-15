@@ -9,6 +9,7 @@ import { OwnerDeliveries } from '../dist/host/owner-deliveries.js'
 import { attachmentReadBridge } from '../dist/host/dsh-files.js'
 import { LocalFileStore } from '../dist/storage/file-store.js'
 import { readCoreBotConfig } from '../dist/runtime/config.js'
+import { createCommandRegistry } from '../dist/commands/index.js'
 import { requestIdFor } from '../dist/core/session-router.js'
 
 const file = (name, data = 'original', sourceId = name) => ({
@@ -58,6 +59,10 @@ test('原生新建只在显式开启后生效，主人和管理员分开授权',
   await qq.publish({ chatType: 'group', chatId: 'group', text: '/new', messageId: 'group' })
   assert.equal(host.creates.length, 0)
   assert.equal(bot.application.commandAllowed({ ...base, ...bob, messageId: 'x' }, 'owner.files'), false)
+  for (const [messageId, scope] of [['file-admin', bob], ['file-group', { chatType: 'group', chatId: 'group' }]]) {
+    await qq.publish({ ...scope, messageId, text: '/file' })
+    assert.match(qq.sent.at(-1).text, /主人私聊/)
+  }
   assert.match(await send('n', '/new'), /原生 DSH 新会话/)
   assert.equal(host.creates.length, 1)
   const session = host.sessions.get('host-1')
@@ -108,6 +113,16 @@ test('渠道权限不足时不新建原生会话，也不下载未授权附件',
   assert.equal(reads, 1)
 })
 
+test('file 和 files 同步启用和停用，允许显式替换默认别名', () => {
+  for (const options of [{}, { ownerNative: true, disabled: ['owner.files'] }]) {
+    const registry = createCommandRegistry(options)
+    for (const name of ['/files', '/file']) assert.equal(registry.parse(name).command, undefined)
+  }
+  const registry = createCommandRegistry({ ownerNative: true, aliases: { 'owner.files': ['getfile'] } })
+  assert.equal(registry.parse('/file').command, undefined)
+  assert.equal(registry.parse('/getfile').command, registry.get('owner.files'))
+})
+
 test('文件清单分页并复用命令改名和短码选择', async t => {
   const { send, downloads } = await setup(t, { commands: { names: { 'owner.files': 'fetch' } } })
   await send('new', '/new')
@@ -116,7 +131,7 @@ test('文件清单分页并复用命令改名和短码选择', async t => {
   const first = await send('list', '/fetch')
   assert.equal(codes(first).length, 6)
   assert.match(first, /\/fetch page 2/)
-  const second = await send('page', '/fetch page 2')
+  const second = await send('page', '/file page 2')
   assert.deepEqual(codes(second), [codes(receipt)[0]])
   await send('fetch', '/fetch ' + codes(second)[0].toLowerCase())
   assert.equal(downloads[0].data, '0')
@@ -159,10 +174,11 @@ for (const platform of ['qq', 'weixin']) test(platform + ' 原生附件保留原
   assert.match(await send('result', '/result'), /本版结果/)
   assert.equal(downloads.length, 0)
   const list = await send('list', '/files')
+  assert.equal(await send('list-alias', '/file'), list)
   assert.equal(codes(list).length, 3, list)
   assert.match(list, /结果第 1 版，会话 host-1/)
   assert.match(list, /结果第 2 版，会话 host-1/)
-  await send('get1', '/files ' + original)
+  await send('get1', '/file ' + original)
   await send('get2', '/files ' + codes(first)[0])
   await send('get3', '/files ' + codes(second)[0])
   assert.deepEqual(downloads.map(d => d.data), ['original', 'v1', 'v2'])

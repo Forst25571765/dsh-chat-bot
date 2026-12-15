@@ -13,7 +13,7 @@ export function createCommandRegistry(options: { prefixes?: readonly string[]; m
   registry.register({ id: 'help', name: 'help', access: 'user', aliases: ['session', 'topic'], description: '显示可用命令',
     permissions: ['help.read'], execution: 'control', execute: context => context.help() })
   registerSessionCommands(registry)
-  if (options.ownerNative) registry.register({ id: 'owner.files', name: 'files', description: '查看和取回原件及结果',
+  if (options.ownerNative) registry.register({ id: 'owner.files', name: 'files', aliases: ['file'], description: '查看和取回原件及结果',
     usage: '[短码 | page 页码]', permissions: ['owner.files'], execution: 'serial',
     execute: ({ services, message, args, signal }) => services.ownerFiles.command(message, args, signal) })
   registerTaskCommands(registry)
