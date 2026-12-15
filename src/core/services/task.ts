@@ -21,9 +21,13 @@ export class TaskService {
     const { auth, router } = this.options
     const commandWorkspace = router.workspaceFor(message)
     const currentWorkspace = router.currentWorkspace(message)
+    const native = router.selectedNative(message)
+    const fileWorkspace = native ? native.native?.workspaceId : currentWorkspace
     return task => {
       // /resume 可以跨工作区续聊普通会话。附件任务须同时匹配命令接收时和执行时的工作区。
       const { route } = task.session
+      if (task.ownerFiles && (task.fileScope?.workspaceId !== fileWorkspace
+        || route.workspaceId !== commandWorkspace || commandWorkspace !== currentWorkspace)) return false
       if (route.attachmentMessageId !== undefined &&
         (route.workspaceId !== commandWorkspace || route.workspaceId !== currentWorkspace)) return false
       return auth.owns(task, message, router.taskKeyFor(message, task.session))
@@ -129,7 +133,16 @@ export class TaskService {
       const submit = async () => {
         operationSignal.throwIfAborted()
         auth.require(message, 'chat.submit', context?.source)
-        let refs = message.attachments ?? []
+        const native = store.getEvent(requestId)?.nativeFiles
+        if (native) {
+          auth.require(message, 'owner.files')
+          const active = router.selectedNative(message)
+          if (!config.ownerNative || active?.sessionId !== native.sessionId || active.native?.workspaceId !== native.scope.workspaceId
+            || !router.workspaceAllowed(message, native.scope.workspaceId)) {
+            throw new BotError('SESSION_CHANGED', '文件所属工作区或原生会话已切换，请重新发送。')
+          }
+        }
+        let refs = native?.inputs ?? message.attachments ?? []
         if (route.attachmentMessageId !== undefined && !refs.length) {
           const original = router.quotedEvent(message)
           if (original?.kind !== 'task' || !original.message.attachments?.length) {
@@ -144,11 +157,15 @@ export class TaskService {
         }
         const session = previous?.session ?? await router.getOrCreate(message, operationSignal)
         auth.requireResumeAccess(message, session)
+        if (native && (native.sessionId !== session.sessionId || native.scope.workspaceId !== session.native?.workspaceId)) {
+          throw new BotError('SESSION_CHANGED', '文件所属会话已切换，请重新发送。')
+        }
         const workspaceId = session.native ? session.native.workspaceId : session.route.workspaceId
         const referenceFacts = !workspaceId || (session.route.attachmentMessageId !== undefined && message.chatType === 'group')
           ? undefined : previous?.referenceFacts ?? this.memory.references(message, workspaceId)
         return gateway.submitTask({ session, message, requestId, replyAddress: context?.replyAddress,
-          referenceFacts, inputFiles, fileScope: this.files.scopeFor(message, session.route.workspaceId), inputText: previous?.inputText ?? inputText }, operationSignal)
+          ownerFiles: native ? true : undefined, referenceFacts, inputFiles,
+          fileScope: native?.scope ?? this.files.scopeFor(message, session.route.workspaceId), inputText: previous?.inputText ?? inputText }, operationSignal)
       }
       // DSH 的 next-turn 队列每回合只取一条输入；这里只串行提交，等待和回复按请求分别处理。
       const task = route.attachmentMessageId === undefined ? await submit()

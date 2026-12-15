@@ -24,7 +24,8 @@ export class DshConversation extends BotApplication {
       groupSessionMode: options.config.groupSessionMode,
       ownerUserId: options.config.ownerUserId,
     }], () => options.config.history?.grants ?? [])
-    const commands = options.commands ?? createCommandRegistry({ ...options.config.commands, prefixes: options.config.commandPrefixes, memory: options.config.memory?.enabled })
+    const commands = options.commands ?? createCommandRegistry({ ...options.config.commands, prefixes: options.config.commandPrefixes,
+      ownerNative: options.config.ownerNative, memory: options.config.memory?.enabled })
     const qqReplies = qqReplyPolicy(options.config.replyTtlMs)
     super({ ...options, auth, commands, replies: { policy: message => message.platform === 'qq' ? qqReplies : plainText } })
   }

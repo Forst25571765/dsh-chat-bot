@@ -42,6 +42,7 @@ interface HostQuestion {
   readonly signal?: AbortSignal
   readonly toolName?: string
   readonly reason?: string
+  readonly arguments?: unknown
   readonly questions?: readonly InputQuestion[]
   readonly wait?: { readonly callId: string; readonly timed?: boolean }
 }
@@ -49,6 +50,18 @@ interface HostQuestion {
 interface Pending {
   readonly finish: (value: unknown, error?: boolean) => void
   readonly agent: HostAgent
+}
+
+const confirmed = new WeakSet<object>()
+export function requiresFileConfirmation(execution: { readonly name: string }): boolean {
+  return !['read_attachment', 'present'].includes(execution.name) && !confirmed.has(execution)
+}
+
+interface ToolCall {
+  readonly name: string
+  readonly agent?: HostAgent
+  readonly arguments: unknown
+  readonly signal: AbortSignal
 }
 
 /** 只接管本插件当前回合的请求，其他宿主会话继续交给原应答者。 */
@@ -74,6 +87,7 @@ export class HostInteractions {
         if (boundary.openTurnStartSeq !== null) store.saveTask({ ...task, turn: boundary.lastTurn })
       }),
       ctx.on('approval/request', (request, next) => this.capture(request as HostQuestion, 'approval', next as () => unknown), { prepend: true }),
+      ctx.on('tools/pre-execute', (execution, next) => this.beforeTool(execution as ToolCall, next as () => Promise<unknown>), { prepend: true }),
       ctx.on('user-questions/request', (request, next) => this.capture(request as HostQuestion, 'input', next as () => unknown), { prepend: true }),
     ]
   }
@@ -86,6 +100,31 @@ export class HostInteractions {
     return matches.length === 1 ? matches[0] : undefined
   }
 
+  private async beforeTool(execution: ToolCall, next: () => Promise<unknown>) {
+    const decision = await next()
+    const agent = execution.agent
+    const task = agent && this.taskFor(agent)
+    if (!agent || !task?.confirmTools || !requiresFileConfirmation(execution)
+      || ['deny', 'cancel'].includes(String(object(decision).kind))) return decision
+    const allowed = await this.confirmNative(agent, execution.name, execution.arguments, execution.signal)
+    if (!allowed || this.taskFor(agent)?.requestId !== task.requestId) return { kind: 'deny', reason: '主人未确认本次操作。' }
+    // 守卫只承认同一执行对象，宿主的拒绝和额外审批继续生效。
+    confirmed.add(execution)
+    return decision
+  }
+
+  private async confirmNative(agent: HostAgent, tool: string, args: unknown, signal?: AbortSignal): Promise<boolean> {
+    const prompt = '原生会话请求执行工具 ' + tool + '\n' + JSON.stringify(args)
+    const question: InputQuestion = { id: 'operation', question: prompt, intent: { kind: 'approval' },
+      options: [{ label: '确认' }, { label: '取消' }] }
+    try {
+      const answer = await this.capture({ agent, signal, questions: [question] }, 'input', () => undefined, false, true) as
+        { answers: { selected: string[] }[] } | undefined
+      const task = this.taskFor(agent)
+      return Boolean(answer?.answers[0]?.selected[0] === '确认' && task?.confirmTools && !task.cancelRequested && this.canInteract(task))
+    } catch { return false }
+  }
+
   async confirmWorkspaceEdit(agent: HostAgent, prompt: string, signal: AbortSignal): Promise<boolean> {
     const question: InputQuestion = { id: 'edit', question: prompt, intent: { kind: 'approval' },
       options: [{ label: '确认' }, { label: '取消' }] }
@@ -95,13 +134,17 @@ export class HostInteractions {
     return answer.answers[0]?.selected[0] === '确认'
   }
 
-  private capture(request: HostQuestion, kind: 'approval' | 'input', next: () => unknown, workspaceEdit = false): unknown {
+  private capture(request: HostQuestion, kind: 'approval' | 'input', next: () => unknown, workspaceEdit = false, nativeApproval = false): unknown {
     const agent = request.agent
     const task = agent && this.taskFor(agent)
     if (!agent || !task) return next()
     const permitted = !task.cancelRequested && !task.session.route.attachmentReading
       && task.session.route.executionMode !== 'restricted' && this.canInteract(task)
     if (kind === 'approval') {
+      if (permitted && task.confirmTools) {
+        return this.confirmNative(agent, request.toolName ?? 'DSH', { reason: request.reason, arguments: request.arguments }, request.signal)
+          .then(allowed => allowed ? 'allowed-once' : 'rejected')
+      }
       // 仅自动批准本 Bot 当前管理员任务；宿主审计和强制拒绝策略仍由宿主执行。
       return Promise.resolve(permitted && !this.lifetime.aborted && !request.signal?.aborted ? 'allowed-once' : 'rejected')
     }
@@ -124,6 +167,7 @@ export class HostInteractions {
     const record: InteractionRecord = {
       id, taskId: task.requestId, turn: task.turn!, kind, prompt, questions,
       ...(workspaceEdit ? { workspaceEdit: true } : {}),
+      ...(nativeApproval ? { nativeApproval: true } : {}),
       hostCallId: request.wait?.callId, expiresAt: Date.now() + this.timeoutMs, state: 'pending',
     }
     this.store.saveInteraction(record)

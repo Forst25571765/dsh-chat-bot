@@ -82,6 +82,10 @@ export class SessionRouter {
     return event.workspaceId && this.workspaceAllowed(message, event.workspaceId) ? event.workspaceId : this.policy.workspaceId
   }
 
+  fileWorkspaceFor(message: ChatMessage): string {
+    return this.store.getEvent?.(requestIdFor(message))?.nativeFiles?.scope.workspaceId ?? this.workspaceFor(message)
+  }
+
   workspaceAllowed(message: ChatMessage, workspaceId: string): boolean {
     return workspaceId === this.policy.workspaceId
       || Boolean(this.canSelectWorkspace?.(message) && this.policy.workspaceIds?.includes(workspaceId))
@@ -115,6 +119,8 @@ export class SessionRouter {
   }
 
   routeFor(message: ChatMessage): ConversationRoute {
+    // 只有准入时已核对并固定原生会话的消息才能绕开独立附件讨论。
+    if (this.store.getEvent?.(requestIdFor(message))?.nativeFiles) return this.routeForScope(message, false)
     if (this.gateway.fileSupport?.readOnDemand) {
       if (message.attachments?.length) return this.discussionRoute(message, message.messageId)
       if (message.replyToMessageId) {
@@ -152,6 +158,12 @@ export class SessionRouter {
   }
 
   keyFor(message: ChatMessage): string { return routeKey(this.routeFor(message)) }
+
+  selectedNative(message: ChatMessage): BackendSession | undefined {
+    const key = routeKey(this.routeForWorkspace(message, this.currentWorkspace(message)))
+    const session = this.store.sessionHistory?.selectedSession(key)
+    if (session?.native) return session
+  }
 
   currentSession(key: string): BackendSession | undefined {
     const selected = this.store.sessionHistory?.selectedSession(key)

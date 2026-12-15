@@ -5,4 +5,4 @@ export interface QqConfig {
   appSecret: string
 }
 
-export type QqClient = Pick<QQBot, 'on' | 'off' | 'start' | 'sendText'>
+export type QqClient = Pick<QQBot, 'on' | 'off' | 'start' | 'sendText'> & Partial<Pick<QQBot, 'sendFile'>>

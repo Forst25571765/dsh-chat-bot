@@ -14,6 +14,7 @@ import { MemoryService } from './services/memory.js'
 import { DeliveryService } from './services/delivery.js'
 import { RecoveryService } from './services/recovery.js'
 import { FileService } from './services/files.js'
+import { OwnerFileService } from './services/owner-files.js'
 import { sameFileRefs, type IncomingAttachment } from './ports/files.js'
 
 export interface BotApplicationOptions extends Omit<ServiceDependencies, 'commandLink'> {
@@ -79,7 +80,8 @@ export class BotApplication {
     const dependencies: ServiceDependencies = { ...this.options, auth, commandLink: (id, args) => this.options.commands.render(id, args),
       commandAllowed: (message, id) => this.commandAllowed(message, id) }
     const memory = new MemoryService(dependencies)
-    return { memory, files, sessions: new SessionService(dependencies), history: new HistoryService(dependencies, this.historyChoices),
+    return { memory, files, ownerFiles: new OwnerFileService(dependencies, files),
+      sessions: new SessionService(dependencies), history: new HistoryService(dependencies, this.historyChoices),
       tasks: new TaskService(dependencies, this.delivery, memory, files),
       interactions: new InteractionService(dependencies) }
   }
@@ -137,6 +139,7 @@ export class BotApplication {
       const replyToMessageId = previous ? previous.message.replyToMessageId : this.attachmentReference(message)
       if (replyToMessageId) message = { ...message, replyToMessageId }
     }
+    const target = !previous ? this.services.ownerFiles.target(message, freshFile, !!context?.incomingFilesFromQuote) : undefined
     if (incoming.length && (freshFile || !message.replyToMessageId)) {
       auth.require(message, 'chat.submit', context?.source)
       if (!gateway.fileSupport?.input) throw new BotError('FILE_INPUT_UNAVAILABLE', '当前 DSH 未接入附件读取。')
@@ -148,7 +151,7 @@ export class BotApplication {
       } else {
         const timeout = AbortSignal.timeout(config.timeoutMs)
         try {
-          const attachments = await this.services.files.receiveBatch(message, incoming, AbortSignal.any([signal, timeout]))
+          const attachments = await this.services.files.receiveBatch(message, incoming, AbortSignal.any([signal, timeout]), target?.scope.workspaceId)
           message = { ...message, attachments }
         } catch (error) {
           if (timeout.aborted) throw new BotError('FILE_TIMEOUT', '附件接收超时，请重新发送原附件。')
@@ -156,7 +159,8 @@ export class BotApplication {
         }
       }
     }
-    const original = !message.attachments?.length && router.quotedEvent(message)
+    const nativeFiles = target ? await this.services.ownerFiles.plan(message, target, inputText, signal) : previous?.nativeFiles
+    const original = !nativeFiles && !message.attachments?.length && router.quotedEvent(message)
     const originalWorkspace = original && original.kind === 'task' && original.message.attachments?.length ? original.workspaceId : undefined
     const workspaceId = originalWorkspace ?? router.currentWorkspace(message)
     if (!router.workspaceAllowed(message, workspaceId)) throw new BotError('WORKSPACE_SCOPE', '原附件的工作区已不在当前授权范围内。')
@@ -166,7 +170,7 @@ export class BotApplication {
       const effectiveInput = message.quotedText
         ? (baseText.trim() ? `[引用消息]\n${message.quotedText}\n\n${baseText}` : `[引用消息]\n${message.quotedText}`)
         : baseText
-      const event = store.admitEvent({ id, message, kind: 'task', workspaceId, inputText: effectiveInput })
+      const event = store.admitEvent({ id, message, kind: 'task', workspaceId, nativeFiles, inputText: effectiveInput })
       if (!sameMessage(event.message, message)) throw new BotError('EVENT_CONFLICT', '消息标识与原请求不一致，已拒绝处理。')
       if (event.kind === 'task' && event.message.attachments?.length && message.platform === 'qq') {
         const sources = ['id:' + message.messageId]
@@ -209,6 +213,14 @@ export class BotApplication {
       }
       if (event.workspaceId && this.options.router.workspaceFor(message) !== event.workspaceId) {
         throw new BotError('WORKSPACE_SCOPE', '原消息的工作区已不在当前授权范围内。')
+      }
+      if (event.nativeFiles?.receipt) {
+        const ownerWorkspace = event.nativeFiles.scope.workspaceId
+        this.services.ownerFiles.check(message, ownerWorkspace)
+        const receipt = store.enqueueOutbox({ id: id + ':receipt', kind: 'notice', state: 'ready', ownerWorkspace,
+          routeKey: this.options.router.keyFor(message), message, address, permissions: ['owner.files'],
+          text: event.nativeFiles.receipt })
+        return this.delivery.packet(receipt)
       }
       if (event.kind === 'task') return await this.services.tasks.execute(message, signal, context, event.inputText ?? message.text)
       if (event.kind === 'expand') {
@@ -259,7 +271,8 @@ export class BotApplication {
     const historyScope = typeof result === 'string' ? undefined : result.historyScope
     const item = store.enqueueOutbox({ id, routeKey: key, message, address: context?.replyAddress ?? record.replyAddress,
       taskId: record.taskId, files, historyScope, detail: typeof result === 'string' ? undefined : result.detail,
-      text: this.delivery.format(text, router.currentSession(key)?.sessionId ?? '原会话', message),
+      ownerWorkspace: typeof result === 'string' ? undefined : result.ownerWorkspace,
+      text: files?.length && !text ? '' : this.delivery.format(text, router.currentSession(key)?.sessionId ?? '原会话', message),
       kind: 'command', state: 'ready', permissions })
     store.saveCommand({ ...record, permissions, phase: 'done' })
     return this.delivery.packet(item)

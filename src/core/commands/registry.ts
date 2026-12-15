@@ -4,6 +4,7 @@ import type { ReplyContent } from '../contracts.js'
 export type CommandAccess = 'user' | 'admin'
 
 export interface CommandReply extends ReplyContent {
+  readonly ownerWorkspace?: string
   readonly historyScope?: 'all' | 'own_bot'
 }
 

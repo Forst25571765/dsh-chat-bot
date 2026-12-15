@@ -108,6 +108,23 @@ class Adapter extends LlmAdapter {
     // 标题等辅助请求也可能调用模型，答案按输入区分，不依赖总调用次数。
     let text = contains(options, 'second-smoke-input') ? 'real-host-answer-2' : 'real-host-answer-1'
     const input = inputOf(options)
+    if (input === 'owner-native-export') {
+      const agent = ctx.agents.requireInitiator()
+      const manifest = options.messages.filter(m => m.role === 'user').flatMap(m => m.content ?? [])
+        .findLast(part => part.type === 'text' && part.text.includes('"output":'))
+      const { inputs, output } = JSON.parse(manifest.text.split('\n').at(-1))
+      assert.equal(readFileSync(inputs[0].path, 'utf8'), 'owner-source')
+      const [read] = await readWithHostTools(agent, options.signal, [['owner-read', inputs[0].id]])
+      assert.match(read.content[0].text, /owner-source/)
+      const path = join(output, 'report.txt')
+      writeFileSync(path, 'owner-result')
+      const tools = agent.ctx.get('tools')
+      const result = await tools.execute({ agent, signal: options.signal, calls: [{
+        type: 'tool-call', id: 'deliver-owner', name: 'present', arguments: JSON.stringify({ files: [{ path }] }),
+      }] })
+      assert.equal(result.results[0].result.isError, false, JSON.stringify(result.results[0].result.content))
+      text = 'owner-native-complete'
+    }
     if (input === 'history-desktop-start') text = '原生项目的截止时间是周四下午。'
     if (input === 'history-mobile-followup' || input === 'history-desktop-followup') {
       const agent = ctx.agents.requireInitiator()
@@ -587,7 +604,9 @@ try {
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
     } }
   }
-  const reading = startDshBot({ ...settings, id: attachmentBotId, workspaceIds: [project.id], dataDir: attachmentSmoke.dataDir,
+  // 内置 minimal 缺少 present。用 Web 默认 standard 验证实际的 Preset 传递和文件交付。
+  const reading = startDshBot({ ...settings, presetId: 'standard', ownerNative: true, id: attachmentBotId,
+    workspaceIds: [project.id], dataDir: attachmentSmoke.dataDir,
     commands: { access: { 'task.stop': 'user' } } },
     [identity, qqIdentity].map(channel => ({ ...channel, ownerUserId: 'alice', allowedUserIds: ['bob'], allowedGroupIds: ['budget-group', 'other-group'] })),
     attachmentHost, attachmentLifetime.signal, console, { factories: {
@@ -645,8 +664,23 @@ try {
     const continued = await ctx.sessionController.events({ address: { kind: 'session', sessionId }, maxMessages: 20 }, signal)
     assert.ok(continued.records.some(({ event }) => event.type === 'user/message'
       && event.data.content.some(part => part.type === 'text' && part.text === 'cross-workspace-followup')))
-    assert.match(await qqSend('new-after-native-project', '/new'), /新会话/)
+    assert.match(await qqSend('new-after-native-project', '/new'), /原生 DSH 新会话/)
     assert.match(await qqSend('current-after-new', '/ws'), new RegExp('当前工作区：' + workspace.title))
+    assert.match(await qqSend('owner-file', 'owner-native-export', [{
+      sourceId: 'owner-file', name: 'source.txt', mediaType: 'text/plain', async *open() { yield Buffer.from('owner-source') },
+    }]), /本版结果/)
+    assert.match(await qqSend('owner-file-list', '/files'), /report\.txt/)
+    assert.match(await qqSend('owner-vision', 'native-read-image', [{
+      sourceId: 'owner-image', name: 'image.png', mediaType: 'image/png', async *open() { yield pngBody },
+    }]), /已读取图片 2 × 2/)
+    const previousOperations = operationCalls
+    const prompt = await qqSend('owner-guard', 'role-tool-smoke')
+    assert.match(prompt, /bot_smoke_operation/)
+    assert.equal(operationCalls, previousOperations)
+    const confirm = prompt.match(/\/input input-[\w-]+ 确认/u)?.[0]
+    assert.ok(confirm)
+    assert.match(await qqSend('owner-confirm', confirm), /回答已提交/)
+    await waitFor(() => operationCalls === previousOperations + 1)
     assert.match(await qqSend('use-new-name', '/ws use QQ 联调项目'), /已切换/)
     const notes = join(projectDir, 'notes.txt')
     writeFileSync(notes, '第一行\r\n旧说明\r\n')
@@ -742,7 +776,7 @@ try {
   const expiredTasks = new BotStore(attachmentDatabase)
   try {
     const directory = attachmentDatabase + '.attachments'
-    assert.equal(readdirSync(directory).length, 8, '追问不得另存 .cpp 与 .doc 原件')
+    assert.equal(readdirSync(directory).length, 11, '含主人原件、图片和交付版本，追问不得另存 .cpp 与 .doc 原件')
     const files = new LocalFileStore(directory, expiredTasks, () => Date.now() + 25 * 60 * 60 * 1000)
     assert.equal(existsSync(attachmentSmoke.imagePath), true)
     files.sweep(true)
@@ -752,7 +786,7 @@ try {
     assert.deepEqual(readdirSync(directory), [])
   } finally { expiredTasks.close() }
 
-  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证工作区读写确认、原生会话接续、C++ 和 Word 原件、图片、群内共享及清理。')
+  console.log('DSH 0.2.2-rc.5 宿主检查通过，已验证工作区读写、原生会话新建与接续、附件处理、工具确认、present 交付、群内共享及清理。')
 } catch (error) {
   console.error('DSH 宿主检查失败：', error)
   process.exitCode = 1

@@ -76,6 +76,7 @@ export interface ReferenceFact {
 }
 
 export interface SubmitTaskRequest {
+  readonly ownerFiles?: true
   readonly session: BackendSession
   readonly message: ChatMessage
   /** 对同一投递保持稳定；实现须在工作区和会话内按此键防止重复提交。 */
@@ -137,6 +138,7 @@ export interface BackendGateway {
   readonly fileSupport?: BackendFileSupport
   readonly sessionHistory?: SessionHistoryGateway
   createSession(request: CreateSessionRequest, signal: AbortSignal): Promise<BackendSession>
+  createNativeSession?(request: CreateSessionRequest, owner: string, signal: AbortSignal): Promise<BackendSession>
   resumeSession?(session: BackendSession, signal: AbortSignal): Promise<void>
   submitTask(request: SubmitTaskRequest, signal: AbortSignal): Promise<TaskRef>
   getTask(task: TaskRef, signal: AbortSignal): Promise<TaskSnapshot>

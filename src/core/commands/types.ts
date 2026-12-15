@@ -5,6 +5,7 @@ import type { TaskService } from '../services/task.js'
 import type { InteractionService } from '../services/interaction.js'
 import type { MemoryService } from '../services/memory.js'
 import type { FileService } from '../services/files.js'
+import type { OwnerFileService } from '../services/owner-files.js'
 
 type ServiceAPI<T> = { [Key in keyof T]: T[Key] }
 
@@ -22,6 +23,7 @@ export interface CommandContext {
     readonly interactions: ServiceAPI<InteractionService>
     readonly memory: ServiceAPI<MemoryService>
     readonly files: ServiceAPI<FileService>
+    readonly ownerFiles: ServiceAPI<OwnerFileService>
   }
   pinTask(id: string): void
   help(): string

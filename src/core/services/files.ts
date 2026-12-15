@@ -3,14 +3,14 @@ import type { ChatMessage } from '../contracts.js'
 import type { BotConfig } from '../config.js'
 import type { SessionRouter } from '../session-router.js'
 import type { AuthorizationService } from '../authorization.js'
-import type { FileDescriptor, FileIngress, FileRef, FileScope, FileStore, FileTransfer, IncomingAttachment, IncomingFile, StoredFile } from '../ports/files.js'
+import type { FileDescriptor, FileIngress, FileOrigin, FileRef, FileScope, FileStore, FileTransfer, IncomingAttachment, IncomingFile, StoredFile } from '../ports/files.js'
 import { BotError } from '../errors.js'
 
 /** 文件授权在核心执行，平台负责字节传输，存储实现不决定业务受众。 */
 export class FileService implements FileIngress {
   private readonly limits
   constructor(private readonly config: BotConfig, private readonly auth: AuthorizationService, private readonly store?: FileStore,
-    private readonly router?: Pick<SessionRouter, 'workspaceFor'>) {
+    private readonly router?: Pick<SessionRouter, 'fileWorkspaceFor' | 'selectedNative' | 'workspaceAllowed'>) {
     this.limits = { maxFiles: 8, maxFileBytes: 20 * 1024 * 1024, maxTotalBytes: 50 * 1024 * 1024, ...config.files }
     if ([this.limits.maxFiles, this.limits.maxFileBytes, this.limits.maxTotalBytes].some(value => !Number.isSafeInteger(value) || value <= 0)
       || this.limits.maxFiles > 32 || (this.limits.allowedMediaTypes !== undefined && (!Array.isArray(this.limits.allowedMediaTypes)
@@ -27,7 +27,7 @@ export class FileService implements FileIngress {
     return this.store
   }
 
-  private scope(message: ChatMessage, workspaceId = this.router?.workspaceFor(message) ?? this.config.workspaceId): FileScope {
+  private scope(message: ChatMessage, workspaceId = this.router?.fileWorkspaceFor(message) ?? this.config.workspaceId): FileScope {
     return { botId: this.auth.botId, workspaceId, platform: message.platform,
       accountId: message.botId, chatType: message.chatType, chatId: message.chatId, threadId: message.threadId ?? '', ownerId: message.senderId }
   }
@@ -43,7 +43,7 @@ export class FileService implements FileIngress {
     }
   }
 
-  private async resolve(message: ChatMessage, refs: readonly FileRef[], permission: string, signal: AbortSignal, requestId?: string,
+  private async resolve(message: ChatMessage, refs: readonly FileRef[], permission: string, signal: AbortSignal, origin?: FileOrigin,
     workspaceId?: string): Promise<FileDescriptor[]> {
     signal.throwIfAborted()
     this.auth.require(message, permission)
@@ -60,7 +60,7 @@ export class FileService implements FileIngress {
       if (!stored && permission === 'file.read' && message.replyToMessageId && !message.attachments?.length) {
         throw new BotError('FILE_EXPIRED', '原附件已失效，请重新上传。')
       }
-      if (!stored || stored.id !== ref.id || !(permission === 'file.read' ? this.canRead(stored, message) : this.owns(stored, message, workspaceId))) {
+      if (!stored || stored.id !== ref.id || !(permission === 'file.read' && !origin ? this.canRead(stored, message) : this.owns(stored, message, workspaceId))) {
         throw new BotError('FILE_ACCESS_DENIED', '附件不存在或不属于你在当前聊天中的文件。')
       }
       this.metadata(stored)
@@ -68,8 +68,10 @@ export class FileService implements FileIngress {
         || !Number.isFinite(stored.createdAt) || (stored.expiresAt !== undefined && (!Number.isFinite(stored.expiresAt) || stored.expiresAt <= Date.now()))) {
         throw new BotError('FILE_EXPIRED', '附件已失效，请重新上传。')
       }
-      if (requestId && (stored.origin?.kind !== 'generated' || stored.origin.requestId !== requestId)) {
-        throw new BotError('FILE_ACCESS_DENIED', '输出文件不属于当前任务。')
+      if (origin && (origin.kind === 'generated'
+        ? stored.origin?.kind !== 'generated' || stored.origin.requestId !== origin.requestId
+        : stored.origin?.kind !== 'incoming' || stored.origin.messageId !== origin.messageId)) {
+        throw new BotError('FILE_ACCESS_DENIED', origin.kind === 'generated' ? '输出文件不属于当前任务。' : '文件不属于原消息。')
       }
       total += stored.sizeBytes
       if (total > this.limits.maxTotalBytes) throw new BotError('FILE_LIMIT', '附件总大小超过本次任务预算。')
@@ -95,13 +97,19 @@ export class FileService implements FileIngress {
   }
 
   async outputs(message: ChatMessage, refs: readonly FileRef[], requestId: string, signal: AbortSignal, workspaceId?: string): Promise<FileTransfer[]> {
-    const files = await this.resolve(message, refs, 'file.send', signal, requestId, workspaceId)
-    return files.map(file => ({ file, open: readSignal => this.read(message, file, 'file.send', readSignal, requestId, workspaceId) }))
+    const origin = { kind: 'generated' as const, requestId }
+    const files = await this.resolve(message, refs, 'file.send', signal, origin, workspaceId)
+    return files.map(file => ({ file, open: readSignal => this.read(message, file, 'file.send', readSignal, origin, workspaceId) }))
   }
 
-  private async read(message: ChatMessage, ref: FileRef, permission: string, signal: AbortSignal, requestId?: string,
+  async ownerTransfer(message: ChatMessage, ref: FileRef, origin: FileOrigin, workspaceId: string, signal: AbortSignal): Promise<FileTransfer> {
+    const [file] = await this.resolve(message, [ref], 'owner.files', signal, origin, workspaceId)
+    return { file: file!, open: readSignal => this.read(message, file!, 'owner.files', readSignal, origin, workspaceId) }
+  }
+
+  private async read(message: ChatMessage, ref: FileRef, permission: string, signal: AbortSignal, origin?: FileOrigin,
     workspaceId?: string): Promise<AsyncIterable<Uint8Array>> {
-    const [file] = await this.resolve(message, [ref], permission, signal, requestId, workspaceId)
+    const [file] = await this.resolve(message, [ref], permission, signal, origin, workspaceId)
     const content = await this.storage().open(ref.id, signal)
     signal.throwIfAborted()
     const authorize = () => this.auth.require(message, permission)
@@ -124,11 +132,19 @@ export class FileService implements FileIngress {
   }
 
   async receive(message: ChatMessage, file: IncomingFile, content: AsyncIterable<Uint8Array>, signal: AbortSignal): Promise<FileRef> {
-    const stored = await this.storeIncoming(message, file, content, signal, this.limits.maxFileBytes)
+    const session = this.config.ownerNative && message.chatType === 'direct' && this.auth.isOwner(message)
+      ? this.router?.selectedNative(message) : undefined
+    const workspaceId = session?.native?.workspaceId
+    if (session) {
+      this.auth.require(message, 'owner.files')
+      this.auth.requireResumeAccess(message, session)
+      if (!workspaceId || !this.router?.workspaceAllowed(message, workspaceId)) throw new BotError('WORKSPACE_SCOPE', '请先选择已授权的文件工作区。')
+    }
+    const stored = await this.storeIncoming(message, file, content, signal, this.limits.maxFileBytes, workspaceId)
     return { id: stored.id }
   }
 
-  async receiveBatch(message: ChatMessage, files: readonly IncomingAttachment[], signal: AbortSignal): Promise<FileRef[]> {
+  async receiveBatch(message: ChatMessage, files: readonly IncomingAttachment[], signal: AbortSignal, workspaceId?: string): Promise<FileRef[]> {
     signal.throwIfAborted()
     this.auth.require(message, 'file.write')
     this.auth.require(message, 'file.read')
@@ -145,19 +161,19 @@ export class FileService implements FileIngress {
     let remaining = this.limits.maxTotalBytes
     for (const file of files) {
       const content = (async function* () { yield* file.open(signal) })()
-      const stored = await this.storeIncoming(message, file, content, signal, remaining)
+      const stored = await this.storeIncoming(message, file, content, signal, remaining, workspaceId)
       remaining -= stored.sizeBytes
       refs.push({ id: stored.id })
     }
     return refs
   }
 
-  private async storeIncoming(message: ChatMessage, file: IncomingFile, content: AsyncIterable<Uint8Array>, signal: AbortSignal, remaining: number): Promise<StoredFile> {
+  private async storeIncoming(message: ChatMessage, file: IncomingFile, content: AsyncIterable<Uint8Array>, signal: AbortSignal, remaining: number, workspaceId?: string): Promise<StoredFile> {
     signal.throwIfAborted()
     this.auth.require(message, 'file.write')
     this.metadata(file)
     if (!file.sourceId || file.sourceId.length > 256) throw new BotError('FILE_INVALID', '缺少稳定的入站附件标识。')
-    const scope = this.scope(message)
+    const scope = this.scope(message, workspaceId)
     const origin = { kind: 'incoming' as const, messageId: message.messageId }
     const idempotencyKey = createHash('sha256').update(JSON.stringify([scope, origin, file.sourceId])).digest('hex')
     const maximum = Math.min(this.limits.maxFileBytes, remaining)
@@ -175,7 +191,7 @@ export class FileService implements FileIngress {
       sizeBytes: file.sizeBytes, scope, origin, idempotencyKey, content: guarded() }, signal)
     signal.throwIfAborted()
     authorize()
-    if (!this.owns(stored, message) || stored.origin.kind !== 'incoming' || stored.origin.messageId !== message.messageId
+    if (!this.owns(stored, message, workspaceId) || stored.origin.kind !== 'incoming' || stored.origin.messageId !== message.messageId
       || !/^[\w-]{1,128}$/.test(stored.id)) throw new BotError('FILE_ACCESS_DENIED', '文件存储返回了不匹配的附件归属。')
     this.metadata(stored)
     if (!Number.isSafeInteger(stored.sizeBytes) || !Number.isFinite(stored.createdAt)

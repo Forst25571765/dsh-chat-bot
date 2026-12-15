@@ -301,11 +301,25 @@ export class IlinkApi {
     return { messages, nextCursor: text(body.get_updates_buf) ?? cursor }
   }
 
-  async sendMessage(input: { toUserId: string; text: string; contextToken: string; clientId?: string }, signal: AbortSignal): Promise<void> {
+  async getUploadUrl(input: { filekey: string; to_user_id: string; rawsize: number; rawfilemd5: string; filesize: number;
+    aeskey: string }, signal: AbortSignal): Promise<{ fullUrl?: string; param?: string }> {
+    const result = await this.request('/ilink/bot/getuploadurl', { method: 'POST', body: {
+      ...input, media_type: 3, no_need_thumb: true, base_info: { channel_version: ILINK_CHANNEL_VERSION },
+    } }, signal)
+    return { fullUrl: text(result.upload_full_url), param: text(result.upload_param) }
+  }
+
+  async sendMessage(input: { toUserId: string; contextToken: string; clientId?: string } & (
+    { text: string } | { file: { name: string; rawSize: number; downloadParam: string; aesKeyHex: string } }
+  ), signal: AbortSignal): Promise<void> {
+    const item = 'text' in input ? { type: ITEM_TEXT, text_item: { text: input.text } } : {
+      type: ITEM_FILE, file_item: { file_name: input.file.name, len: String(input.file.rawSize),
+        media: { encrypt_query_param: input.file.downloadParam, aes_key: Buffer.from(input.file.aesKeyHex).toString('base64'), encrypt_type: 1 } },
+    }
     await this.request('/ilink/bot/sendmessage', { method: 'POST', body: {
       msg: { from_user_id: '', to_user_id: input.toUserId, client_id: input.clientId ?? randomBytes(8).toString('hex'),
         message_type: 2, message_state: 2, context_token: input.contextToken,
-        item_list: [{ type: 1, text_item: { text: input.text } }] },
+        item_list: [item] },
       base_info: { channel_version: ILINK_CHANNEL_VERSION },
     } }, signal)
   }

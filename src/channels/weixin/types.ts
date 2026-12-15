@@ -1,5 +1,5 @@
 import type { ChannelAdapter, ChatMessage } from '../../core/contracts.js'
-import type { IncomingAttachment } from '../../core/ports/files.js'
+import type { FileTransfer, IncomingAttachment } from '../../core/ports/files.js'
 
 /** 微信协议客户端契约；适配器可注入实现，真实登录/网络客户端另行提供。 */
 export interface WeixinConfig {
@@ -31,7 +31,7 @@ export interface WeixinTextMessage extends Pick<ChatMessage, 'senderId' | 'messa
 
 /**
  * 实际客户端在内部处理鉴权、轮询游标、重连和平台响应校验。
- * 当前适配范围为私聊文字收发，其他消息类型与群聊待实际协议接入后扩展。
+ * 支持私聊文字和可选的文件收发。
  */
 export interface WeixinClient {
   /** 持续接收入站消息；取消后停止接收，并等待在途回调结束。 */
@@ -43,6 +43,7 @@ export interface WeixinClient {
 
   /** 使用原消息的目标和 contextToken 回复，遵守取消信号。 */
   sendText(target: WeixinReplyTarget, text: string, signal: AbortSignal): Promise<void>
+  sendFile?(target: WeixinReplyTarget, file: FileTransfer, signal: AbortSignal): Promise<void>
   /** 由实际协议客户端校验恢复上下文；可用时启用持久化恢复。 */
   canReply?(target: WeixinReplyTarget, signal: AbortSignal): boolean | Promise<boolean>
   /** 可选输入态提示，返回幂等取消函数。 */

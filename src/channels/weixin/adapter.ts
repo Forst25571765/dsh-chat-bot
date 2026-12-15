@@ -14,6 +14,7 @@ export interface WeixinAdapterOptions {
 
 export class WeixinAdapter implements ChannelAdapter {
   readonly identity
+  readonly sendFiles?: ChannelAdapter['sendFiles']
   readonly replyPolicy: ReplyPolicy
   readonly canReply?: (address: ReplyAddress, signal: AbortSignal) => boolean | Promise<boolean>
   readonly restore?: (address: ReplyAddress) => (text: string) => Promise<void>
@@ -26,6 +27,16 @@ export class WeixinAdapter implements ChannelAdapter {
     const dynamicLiveness = Boolean(client.canReply)
     this.replyPolicy = weixinReplyPolicy(dynamicLiveness ? undefined : options.recoveryTtlMs)
     if (options.contexts && (options.recoveryTtlMs !== undefined || client.canReply)) {
+      if (client.sendFile) this.sendFiles = async (address, files, signal) => {
+        for (const file of files) {
+          signal.throwIfAborted()
+          const { target, expired } = this.resolveStoredTarget(address, dynamicLiveness)
+          if (expired || (client.canReply && !await client.canReply(target, signal))) {
+            throw new BotError('REPLY_EXPIRED', '微信文件回复已过期，请在原私聊重新取回。')
+          }
+          await client.sendFile!(target, file, signal)
+        }
+      }
       this.canReply = async (address, signal) => {
         signal.throwIfAborted()
         const { target, expired } = this.resolveStoredTarget(address, dynamicLiveness)

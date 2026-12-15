@@ -122,7 +122,7 @@ export class SessionService {
     return { text: lines.join('\n'), permissions }
   }
 
-  async startNew(message: ChatMessage, requestId: string, signal: AbortSignal, context?: MessageContext): Promise<string> {
+  async startNew(message: ChatMessage, requestId: string, signal: AbortSignal, context?: MessageContext) {
     const { auth, config, gateway, router, store } = this.options
     const actor = auth.require(message, 'session.reset')
     const mode = auth.policy(message)?.groupSessionMode ?? config.groupSessionMode
@@ -133,7 +133,7 @@ export class SessionService {
     if (context?.routeBusy || hasPendingReplies()) {
       throw new BotError('SESSION_BUSY', '当前聊天有运行、排队或待发送的消息，请稍后再开启新会话。')
     }
-    await router.reset(message, requestId, signal, async session => {
+    const checkIdle = async (session: BackendSession) => {
       try {
         await assertSessionIdle(this.options, session, signal, session.resumedBy !== undefined)
       } catch (error) {
@@ -144,7 +144,32 @@ export class SessionService {
           throw new BotError('SESSION_BUSY', '原会话还有未完成的任务或待发送的回复，暂时无法重置。')
         }
       }
-    })
+    }
+    if (config.ownerNative && message.chatType === 'direct' && auth.isOwner(message)) {
+      const route = router.routeFor(message)
+      const check = () => {
+        auth.require(message, 'session.reset')
+        auth.require(message, 'session.resume')
+        if (!auth.isOwner(message) || router.currentWorkspace(message) !== route.workspaceId
+          || !router.workspaceAllowed(message, route.workspaceId) || hasPendingReplies()) {
+          throw new BotError('SESSION_CHANGED', '聊天状态、工作区或权限已变化，请稍后重试。')
+        }
+      }
+      const selected = await router.resume(message, requestId, signal, async current => {
+        check()
+        if (current) await checkIdle(current)
+        if (!gateway.createNativeSession) throw new BotError('NATIVE_UNAVAILABLE', '当前宿主不支持新建原生 DSH 会话。')
+        check()
+        const session = await gateway.createNativeSession({ route, presetId: config.presetId }, message.senderId, signal)
+        check()
+        auth.requireResumeAccess(message, session)
+        return session
+      })
+      const title = gateway.workspaceTitle?.(route.workspaceId) ?? route.workspaceId
+      return { text: `已在工作区「${title}」创建并切换到原生 DSH 新会话，可使用该项目的工具。\nID ${selected.sessionId}`,
+        permissions: ['session.resume'], historyScope: 'all' as const }
+    }
+    await router.reset(message, requestId, signal, checkIdle)
     return '已切换到新会话。下一条普通消息会创建新的 DSH Session，已保存的任务记录会保留。'
   }
 }

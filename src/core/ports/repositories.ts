@@ -1,6 +1,20 @@
 import type { ChatMessage, ReplyAddress } from '../contracts.js'
 import type { BackendSession, TaskOutcome } from './backend.js'
-import type { FileDescriptor, FileRef, FileScope } from './files.js'
+import type { FileDescriptor, FileOrigin, FileRef, FileScope } from './files.js'
+
+export interface OwnerFileEntry extends FileRef {
+  readonly sessionId: string
+  readonly origin: FileOrigin
+  readonly pending: boolean
+  readonly version?: number
+}
+
+export interface NativeFileContext {
+  readonly sessionId: string
+  readonly scope: FileScope
+  readonly inputs?: readonly FileRef[]
+  readonly receipt?: string
+}
 
 export interface SessionBinding {
   readonly key: string
@@ -12,6 +26,8 @@ export interface SessionBinding {
 }
 
 export interface TaskRecord {
+  readonly ownerFiles?: true
+  readonly confirmTools?: true
   readonly requestId: string
   readonly routeKey: string
   readonly session: BackendSession
@@ -45,6 +61,7 @@ export interface InputQuestion {
 }
 
 export interface InteractionRecord {
+  readonly nativeApproval?: true
   readonly id: string
   readonly taskId: string
   readonly turn: number
@@ -72,6 +89,7 @@ export interface CommandRecord {
 }
 
 export interface OutboxRecord {
+  readonly ownerWorkspace?: string
   readonly id: string
   readonly routeKey: string
   readonly taskId?: string
@@ -90,6 +108,7 @@ export interface OutboxRecord {
 }
 
 export interface EventRecord {
+  readonly nativeFiles?: NativeFileContext
   readonly id: string
   readonly workspaceId?: string
   readonly message: ChatMessage
@@ -128,6 +147,8 @@ export interface SessionHistoryRepository {
 }
 
 export interface BotRepository {
+  ownerFiles?(scope: FileScope, pendingSession?: string): OwnerFileEntry[]
+  hasNativeInputs?(sessionId: string): boolean
   readonly sessionHistory?: SessionHistoryRepository
   transaction<T>(operation: () => T): T
   getBinding(key: string): SessionBinding | undefined
@@ -175,5 +196,5 @@ export type MemoryRepository = Pick<BotRepository, 'getMemory' | 'memoriesForSco
 export type CommandRepository = Pick<BotRepository, 'getCommand' | 'saveCommand' | 'interruptedCommands' | 'getEvent' | 'admitEvent'>
 export type OutboxRepository = Pick<BotRepository, 'enqueueOutbox' | 'getOutbox' | 'outboxWithState' | 'hasPendingReplies' | 'setOutboxState' | 'claimOutbox'>
 export type BackendRepository = Pick<BotRepository, 'getBinding' | 'getTask' | 'saveTask' | 'pendingTasksForSession'>
-  & Partial<Pick<BotRepository, 'saveBinding' | 'sessionHistory' | 'bindingForSession'>>
+  & Partial<Pick<BotRepository, 'saveBinding' | 'sessionHistory' | 'bindingForSession' | 'getEvent' | 'hasNativeInputs'>>
 export type InteractionRepository = Pick<BotRepository, 'getTask' | 'saveTask' | 'pendingTasksForSession' | 'getInteraction' | 'saveInteraction' | 'interactionsForTask'>

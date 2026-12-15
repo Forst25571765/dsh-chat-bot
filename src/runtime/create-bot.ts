@@ -24,6 +24,7 @@ import { createCommandRegistry } from '../commands/index.js'
 import { BotStore } from '../storage/bot-store.js'
 import { LocalFileStore } from '../storage/file-store.js'
 import { ManagedDshFiles } from '../host/native-attachments.js'
+import { OwnerDeliveries } from '../host/owner-deliveries.js'
 import { resolveBotStorePath } from '../storage/location.js'
 import { DshHostGateway, type DshHostIntegration, type HostSessionController, type HostWorkspaceRegistry } from '../host/dsh-host-gateway.js'
 import { HostInteractions, type HostControlContext } from '../host/interactions.js'
@@ -49,7 +50,8 @@ export function createBot(options: CreateBotOptions) {
   const config = { ...options.config, id: botId, channels: channels.policies() }
   const auth = new AuthorizationService(botId, () => channels.policies(), () => config.history?.grants ?? [])
   const router = new SessionRouter(config, options.store, options.gateway)
-  const commands = createCommandRegistry({ ...config.commands, prefixes: config.commandPrefixes, memory: config.memory?.enabled, commands: options.commands })
+  const commands = createCommandRegistry({ ...config.commands, prefixes: config.commandPrefixes, ownerNative: config.ownerNative,
+    memory: config.memory?.enabled, commands: options.commands })
   const application = new BotApplication({ ...options, config, auth, router, commands, replies: channels })
   const runtime = new BotRuntime(application.handler, {
     queueKey: (message, incoming) => router.queueKeyFor(commands.parse(message.text).kind === 'command'
@@ -117,9 +119,15 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       open: (message, file, readSignal) => bot!.application.services.files.open(message, file, readSignal),
     })
     const dshFiles = options.dshFiles ?? nativeFiles ?? (toolRegistry && attachmentReadBridge)
-    if (localFiles) {
+    const work = storePath + '.work'
+    const ownerDeliveries = config.ownerNative && fileStore && !options.dshFiles
+      ? new OwnerDeliveries(work, fileStore, {
+        open: (message, file, signal) => bot!.application.services.files.open(message, file, signal),
+      }, config.files, host.get?.('fs') as { processPathFromHostPath(path: string): string | undefined } | undefined, nativeFiles)
+      : undefined
+    if (localFiles || ownerDeliveries) {
       const sweep = (startup = false) => {
-        try { localFiles.sweep(startup); nativeFiles?.sweep() }
+        try { localFiles?.sweep(startup); nativeFiles?.sweep(); OwnerDeliveries.sweep(work, id => store.getTask(id)) }
         catch (error) { log.warn('附件清理失败：' + errorLabel(error)) }
       }
       sweep(true)
@@ -166,7 +174,7 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)
         && bot.auth.canContinue(task.message, task.session)),
       task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
-    const integration: DshHostIntegration = { host, interactions }
+    const integration: DshHostIntegration = { host, interactions, ownerDeliveries }
     const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles)
     bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore })
     const workspaceIds = new Set(config.workspaceIds)

@@ -1,8 +1,10 @@
 import { BotError } from '../core/errors.js'
 import type { AuthorizationService } from '../core/authorization.js'
+import type { ChatMessage } from '../core/contracts.js'
 import type { BackendSession, ConversationRoute } from '../core/ports/backend.js'
 import type { BotRepository } from '../core/ports/repositories.js'
 import type { HostAgent, HostControlContext } from './interactions.js'
+import { requiresFileConfirmation } from './interactions.js'
 import { attachmentReadTool } from './dsh-files.js'
 import { object, type HostEvent } from './dsh-host-gateway.js'
 import { botRequestId } from './session-history.js'
@@ -75,6 +77,11 @@ export class HostAccess {
 
   isAttachmentSession(agent: HostAgent): boolean {
     return this.store.bindingForSession(agent.id)?.session.route.attachmentReading === true
+      || this.store.pendingTasksForSession(agent.id).some(task => task.ownerFiles && task.inputFiles?.length)
+  }
+
+  canUseOwnerFiles(message: ChatMessage): boolean {
+    return this.auth.allowed(message, ['owner.files'])
   }
 
   isWorkspaceSession(agent: HostAgent): boolean {
@@ -124,7 +131,7 @@ export class HostAccess {
   attachment(agent: HostAgent | undefined, fileId: string) {
     const task = agent && this.currentTask(agent)
     const file = task?.inputFiles?.find(value => value.id === fileId)
-    if (!task?.session.route.attachmentReading || task.cancelRequested || !file) {
+    if (!task || (!task.session.route.attachmentReading && !task.ownerFiles) || task.cancelRequested || !file) {
       throw new BotError('FILE_ACCESS_DENIED', '只能读取当前任务已获授权的附件。')
     }
     this.auth.require(task.message, 'file.read')
@@ -143,6 +150,7 @@ export class HostAccess {
     const task = tasks[0]!
     const actor = this.auth.require(task.message, 'chat.submit')
     this.auth.requireResumeAccess(task.message, task.session)
+    if (task.ownerFiles) this.auth.require(task.message, 'owner.files')
     if (task.session.route.attachmentMessageId === undefined && (task.session.route.executionMode === 'restricted') === actor.administrator) {
       throw new BotError('HOST_ACCESS_DENIED', '用户身份已变化，请使用新消息进入对应会话。')
     }
@@ -163,6 +171,7 @@ export class HostAccess {
   private denial(agent: HostAgent, execution: Execution): string | undefined {
     try {
       const task = this.currentTask(agent)
+      if (task.confirmTools && requiresFileConfirmation(execution)) return '本次操作尚未得到主人确认。'
       if (task.session.route.attachmentReading) {
         return execution.name === attachmentReadTool ? undefined : '附件只读会话不能执行此操作。'
       }
@@ -174,7 +183,7 @@ export class HostAccess {
         this.workspaceTask(agent)
         return
       }
-      if (execution.name === attachmentReadTool) return '只能在附件阅读会话中读取本次附件。'
+      if (execution.name === attachmentReadTool && !task.ownerFiles) return '只能在附件阅读会话中读取本次附件。'
       if (task.session.route.workspaceReading && !task.session.native) {
         return '此工作区会话只允许使用获准的工作区工具。'
       }

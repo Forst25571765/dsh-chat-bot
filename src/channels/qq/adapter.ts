@@ -5,8 +5,10 @@ import { errorLabel, type Log } from '../../core/ports/logging.js'
 import { qqReplyPolicy } from './reply.js'
 import type { QqClient } from './types.js'
 import { qqDocuments } from './documents.js'
+import { buffer } from 'node:stream/consumers'
 
 export class QqAdapter implements ChannelAdapter {
+  readonly sendFiles?: ChannelAdapter['sendFiles']
   get identity() { return { platform: 'qq', accountId: this.botId } }
   constructor(
     private readonly botId: string,
@@ -14,7 +16,21 @@ export class QqAdapter implements ChannelAdapter {
     private readonly log: Log,
     private readonly logIdentities = false,
     readonly replyPolicy = qqReplyPolicy(),
-  ) {}
+  ) {
+    if (client.sendFile) this.sendFiles = async (address, files, signal) => {
+      if (address.platform !== 'qq' || address.botId !== botId || address.chatType !== 'direct' || !address.chatId || !address.messageId) {
+        throw new BotError('REPLY_MISMATCH', '文件仅能回复到原 QQ 私聊。')
+      }
+      for (const transfer of files) {
+        const data = await buffer(await transfer.open(signal))
+        await transfer.validate?.(signal)
+        signal.throwIfAborted()
+        const result = await client.sendFile!({ scope: 'c2c', targetId: address.chatId, msgId: address.messageId },
+          { buffer: data }, { fileName: transfer.file.name })
+        if (!result.message) throw new BotError('FILE_SEND_UNKNOWN', 'QQ 未返回文件消息回执，请检查原私聊。')
+      }
+    }
+  }
 
   private async send(target: QQBotInboundMessage['replyTarget'], text: string): Promise<ReplyReceipt> {
     const response = await this.client.sendText(target, text)

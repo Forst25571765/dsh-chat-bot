@@ -6,13 +6,16 @@ import { registerTaskCommands } from './task.js'
 import { registerInteractionCommands } from './interaction.js'
 import { registerMemoryCommands } from './memory.js'
 
-export function createCommandRegistry(options: { prefixes?: readonly string[]; memory?: boolean;
+export function createCommandRegistry(options: { prefixes?: readonly string[]; memory?: boolean; ownerNative?: boolean;
   disabled?: readonly string[]; names?: Readonly<Record<string, string>>; aliases?: Readonly<Record<string, readonly string[]>>;
   access?: Readonly<Record<string, CommandAccess>>; commands?: readonly CommandDefinition<CommandContext>[] } = {}): CommandRegistry<CommandContext> {
   const registry = new CommandRegistry<CommandContext>(options.prefixes)
   registry.register({ id: 'help', name: 'help', aliases: ['session', 'topic'], description: '显示可用命令',
     permissions: ['help.read'], execution: 'control', execute: context => context.help() })
   registerSessionCommands(registry)
+  if (options.ownerNative) registry.register({ id: 'owner.files', name: 'files', description: '查看和取回原件及结果',
+    usage: '[短码 | page 页码]', permissions: ['owner.files'], execution: 'serial',
+    execute: ({ services, message, args, signal }) => services.ownerFiles.command(message, args, signal) })
   registerTaskCommands(registry)
   registerInteractionCommands(registry)
   if (options.memory !== false) registerMemoryCommands(registry)

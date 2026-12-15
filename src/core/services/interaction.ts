@@ -35,6 +35,13 @@ export class InteractionService {
     if (!interaction || !task || !auth.owns(task, message, router.taskKeyFor(message, task.session))) {
       throw new BotError('INTERACTION_MISMATCH', '交互不存在或不属于你在当前聊天中的任务。')
     }
+    if (interaction.nativeApproval) {
+      auth.require(message, 'owner.files')
+      if (!task.confirmTools || router.selectedNative(message)?.sessionId !== task.session.sessionId
+        || !this.previewSent(task.requestId, interaction.id)) {
+        throw new BotError('NATIVE_APPROVAL', '请在收到完整的操作预览后，在原会话确认。')
+      }
+    }
     if (interaction.workspaceEdit) {
       auth.require(message, 'workspace.edit')
       if (router.currentWorkspace(message) !== task.session.route.workspaceId

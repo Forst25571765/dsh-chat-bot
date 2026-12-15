@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { BotError } from '../../core/errors.js'
 import { errorLabel, type Log } from '../../core/ports/logging.js'
 import { IlinkApi, TYPING_CANCEL, TYPING_START } from './ilink.js'
-import { toIncomingAttachments } from './media.js'
+import { toIncomingAttachments, uploadFile } from './media.js'
 import { defaultWeixinStoreDir, resolveWeixinToken, WeixinLocalStore } from './store.js'
 import type { WeixinClient, WeixinConfig, WeixinReplyTarget, WeixinTextMessage } from './types.js'
 
@@ -10,7 +10,7 @@ export const DEFAULT_WEIXIN_CONTEXT_TTL_MS = 150_000
 
 export interface ClawBotWeixinClientOptions {
   readonly botId: string
-  readonly api: Pick<IlinkApi, 'getUpdates' | 'sendMessage' | 'getConfig' | 'sendTyping'>
+  readonly api: Pick<IlinkApi, 'getUpdates' | 'sendMessage' | 'getConfig' | 'sendTyping'> & Partial<Pick<IlinkApi, 'getUploadUrl'>>
   readonly store?: Pick<WeixinLocalStore, 'loadCursor' | 'saveCursor'>
   readonly cdnBaseURL?: string
   readonly mediaFetch?: typeof fetch
@@ -43,6 +43,7 @@ export interface CreateClawBotWeixinClientOptions {
 
 /** 基于 iLink 长轮询的有状态微信客户端：维护游标、新鲜 contextToken 兜底与输入态心跳。 */
 export class ClawBotWeixinClient implements WeixinClient {
+  readonly sendFile?: WeixinClient['sendFile']
   private readonly botId: string
   private readonly api: ClawBotWeixinClientOptions['api']
   private readonly store?: ClawBotWeixinClientOptions['store']
@@ -73,6 +74,19 @@ export class ClawBotWeixinClient implements WeixinClient {
     this.store = options.store
     this.cdnBaseURL = options.cdnBaseURL
     this.mediaFetch = options.mediaFetch
+    if (this.api.getUploadUrl) {
+      const upload = { getUploadUrl: this.api.getUploadUrl.bind(this.api) }
+      this.sendFile = async (target, transfer, signal) => {
+        if (!this.canReply(target, signal)) throw new BotError('REPLY_EXPIRED', '微信回复上下文已过期。')
+        this.stopUserTypings(target.userId)
+        const file = await uploadFile(transfer, target.userId, upload, signal, this.cdnBaseURL, this.mediaFetch)
+        await transfer.validate?.(signal)
+        signal.throwIfAborted()
+        const contextToken = this.resolveContextToken(target)
+        if (!contextToken) throw new BotError('REPLY_EXPIRED', '微信文件上传期间回复上下文已过期。')
+        await this.api.sendMessage({ toUserId: target.userId, contextToken, file }, signal)
+      }
+    }
     this.contextTtlMs = contextTtlMs
     this.log = options.log
     this.now = options.now ?? Date.now

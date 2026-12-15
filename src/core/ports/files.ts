@@ -74,6 +74,8 @@ export interface FileIngress {
 /** 仅在通过当前授权后创建，字节流不进入任务、outbox 或模型提示。 */
 export interface FileTransfer {
   readonly file: FileDescriptor
+  /** 渠道分步上传、发送时，在每次向平台发送文件前重新核验。 */
+  validate?(signal: AbortSignal): Promise<void>
   open(signal: AbortSignal): Promise<AsyncIterable<Uint8Array>>
 }
 

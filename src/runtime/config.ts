@@ -49,6 +49,8 @@ export function readCoreBotConfig(env: NodeJS.ProcessEnv): BotConfig {
     return parsed
   }
   const dataDir = resolveDataDir(env)
+  const ownerNative = value('CHAT_BOT_OWNER_NATIVE')?.trim() || '0'
+  if (!['0', '1'].includes(ownerNative)) throw new BotError('CONFIG', 'CHAT_BOT_OWNER_NATIVE 请填写 0 或 1。')
   const commands = json<NonNullable<BotConfig['commands']>>(env.CHAT_BOT_COMMANDS, {})
   if (!commands || typeof commands !== 'object' || Array.isArray(commands)
     || (commands.disabled !== undefined && (!Array.isArray(commands.disabled) || commands.disabled.some(id => typeof id !== 'string')))
@@ -81,6 +83,7 @@ export function readCoreBotConfig(env: NodeJS.ProcessEnv): BotConfig {
   return {
     id: env.CHAT_BOT_ID?.trim() || 'default', workspaceId, workspaceIds: ids(value('CHAT_BOT_WORKSPACE_IDS')), dataDir,
     presetId: value('CHAT_BOT_PRESET_ID')?.trim() || undefined,
+    ownerNative: ownerNative === '1',
     groupSessionMode: groupMode(env.CHAT_BOT_GROUP_SESSION_MODE ?? env.QQ_GROUP_SESSION_MODE),
     timeoutMs: duration('CHAT_BOT_TIMEOUT_MS', 120_000, 1000, 600_000),
     interactionTimeoutMs: duration('CHAT_BOT_INTERACTION_TIMEOUT_MS', 300_000, 1000, 3_600_000),

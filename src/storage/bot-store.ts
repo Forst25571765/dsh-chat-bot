@@ -4,6 +4,8 @@ import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { BotError } from '../core/errors.js'
 import type { ChatMessage } from '../core/contracts.js'
+import type { FileScope } from '../core/ports/files.js'
+import type { OwnerFileEntry } from '../core/ports/repositories.js'
 
 export type { SessionBinding, TaskRecord, InputQuestion, InteractionRecord, CommandRecord, OutboxRecord } from '../core/ports/repositories.js'
 import type { BackendSession } from '../core/ports/backend.js'
@@ -74,6 +76,9 @@ export class BotStore implements BotRepository {
       this.db.exec(`
         CREATE TABLE IF NOT EXISTS bot_identity (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS owner_files (id TEXT PRIMARY KEY, scope TEXT NOT NULL,
+          session_id TEXT NOT NULL, origin TEXT NOT NULL, pending INTEGER NOT NULL, version INTEGER);
+        CREATE INDEX IF NOT EXISTS owner_files_scope ON owner_files(scope, pending, session_id);
         CREATE TABLE IF NOT EXISTS workspace_selections (scope TEXT PRIMARY KEY, workspace_id TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, deleted INTEGER NOT NULL, data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS memories_scope ON memories(scope, deleted);
@@ -201,9 +206,43 @@ export class BotStore implements BotRepository {
   }
 
   saveTask(record: TaskRecord): void {
-    this.db.prepare(`INSERT INTO requests VALUES (?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET data = excluded.data`)
-      .run(record.requestId, record.session.sessionId, JSON.stringify(record))
+    const save = () => this.db.prepare(`INSERT INTO requests VALUES (?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET data = excluded.data`).run(record.requestId, record.session.sessionId, JSON.stringify(record))
+    const scope = record.fileScope
+    if (!record.ownerFiles || !scope) { save(); return }
+    this.transaction(() => {
+      const previous = this.getTask(record.requestId)
+      save()
+      const key = JSON.stringify(scope)
+      const session = record.session.sessionId
+      if (record.inputFiles?.length && (record.phase === 'submitted' || record.turn !== undefined)
+        && previous?.turn === undefined && previous?.phase !== 'submitted' && previous?.phase !== 'finished') {
+        // 选定一份后，其他文件仍可按码使用，不能被下一条追问意外选中。
+        this.db.prepare('UPDATE owner_files SET pending = 0 WHERE scope = ? AND session_id = ? AND pending = 1')
+          .run(key, session)
+      }
+      if (record.outcome?.state === 'completed' && record.outcome.files?.length && previous?.phase !== 'finished') {
+        const version = this.db.prepare('SELECT coalesce(max(version), 0) + 1 AS next FROM owner_files WHERE scope = ? AND session_id = ?')
+          .get(key, session)
+        const insert = this.db.prepare('INSERT OR IGNORE INTO owner_files VALUES (?, ?, ?, ?, 0, ?)')
+        for (const file of record.outcome.files) {
+          insert.run(file.id, key, session, JSON.stringify({ kind: 'generated', requestId: record.requestId }), Number(version!.next))
+        }
+      }
+    })
+  }
+
+  hasNativeInputs(sessionId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM requests WHERE session_id = ?
+      AND json_extract(data, '$.ownerFiles') AND json_array_length(data, '$.inputFiles') > 0 LIMIT 1`).get(sessionId))
+  }
+
+  ownerFiles(scope: FileScope, pendingSession?: string): OwnerFileEntry[] {
+    const rows = this.db.prepare('SELECT * FROM owner_files WHERE scope = ?'
+      + (pendingSession ? ' AND pending = 1 AND session_id = ?' : '') + ' ORDER BY rowid DESC')
+      .all(JSON.stringify(scope), ...(pendingSession ? [pendingSession] : []))
+    return rows.map(row => ({ id: String(row.id), sessionId: String(row.session_id),
+      pending: Boolean(row.pending), version: row.version === null ? undefined : Number(row.version), origin: JSON.parse(String(row.origin)) }))
   }
 
   pendingTasksForSession(sessionId: string): TaskRecord[] {
@@ -343,7 +382,14 @@ export class BotStore implements BotRepository {
   }
 
   admitEvent(value: EventRecord): EventRecord {
-    this.db.prepare('INSERT OR IGNORE INTO events VALUES (?, ?)').run(value.id, JSON.stringify(value))
+    const inserted = this.db.prepare('INSERT OR IGNORE INTO events VALUES (?, ?)').run(value.id, JSON.stringify(value))
+    const files = value.nativeFiles
+    if (inserted.changes && files) {
+      for (const file of value.message.attachments ?? []) {
+        this.db.prepare('INSERT OR IGNORE INTO owner_files VALUES (?, ?, ?, ?, ?, NULL)').run(file.id, JSON.stringify(files.scope),
+          files.sessionId, JSON.stringify({ kind: 'incoming', messageId: value.message.messageId }), files.receipt ? 1 : 0)
+      }
+    }
     return this.getEvent(value.id)!
   }
 

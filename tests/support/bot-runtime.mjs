@@ -29,12 +29,12 @@ export class FakeChannel {
     if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
     await Promise.allSettled(this.pending)
   }
-  publish(overrides = {}) {
+  publish(overrides = {}, incoming = {}) {
     const message = { platform: this.identity.platform, botId: this.identity.accountId,
       chatType: 'direct', chatId: 'alice', senderId: 'alice', messageId: 'm1', text: '你好', ...overrides }
     const replyAddress = { platform: message.platform, botId: message.botId, chatType: message.chatType,
       chatId: message.chatId, messageId: message.messageId, receivedAt: Date.now() }
-    const operation = this.receive({ message, replyAddress, reply: async text => this.sent.push({ messageId: message.messageId, chatId: message.chatId, text }) })
+    const operation = this.receive({ ...incoming, message, replyAddress, reply: async text => this.sent.push({ messageId: message.messageId, chatId: message.chatId, text }) })
     this.pending.add(operation)
     void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation))
     return operation
@@ -46,7 +46,7 @@ export class FakeChannel {
 }
 
 export async function setupBot(t, options = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'dsh-core-runtime-'))
+  const directory = options.directory ?? mkdtempSync(join(tmpdir(), 'dsh-core-runtime-'))
   const store = new BotStore(join(directory, 'state.sqlite'))
   const controller = new AbortController()
   const host = options.host ?? new ControlledHost()
@@ -55,7 +55,7 @@ export async function setupBot(t, options = {}) {
     task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)
       && bot.auth.canContinue(task.message, task.session)),
     task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
-  const integration = { host, interactions: bridge }
+  const integration = { host, interactions: bridge, ownerDeliveries: options.ownerDeliveries }
   const gateway = new DshHostGateway(host, host.workspaces, store, integration, options.dshFiles)
   const qq = new FakeChannel('qq', 'qq-app')
   const weixin = new FakeChannel('weixin', 'wx-app')
@@ -72,6 +72,19 @@ export async function setupBot(t, options = {}) {
   const access = integration.access = new HostAccess(host, store, bot.auth)
   const running = bot.run(controller.signal)
   await Promise.all(bindings.map(binding => binding.adapter.started.promise))
-  t.after(async () => { controller.abort(); await running; access.close(); bridge.close(); store.close(); rmSync(directory, { recursive: true, force: true }) })
-  return { bot, config, store, host, bridge, gateway, controller, qq, weixin, policies, directory, logs }
+  let closed = false
+  const shutdown = async () => {
+    if (closed) return
+    closed = true
+    controller.abort()
+    await running
+    access.close()
+    bridge.close()
+    store.close()
+  }
+  t.after(async () => {
+    await shutdown()
+    if (!options.directory) rmSync(directory, { recursive: true, force: true })
+  })
+  return { bot, config, store, host, bridge, gateway, controller, qq, weixin, policies, directory, logs, shutdown }
 }

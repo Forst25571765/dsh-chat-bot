@@ -22,6 +22,7 @@ export interface HistoryGrant {
 }
 
 export interface BotConfig extends SessionPolicy {
+  readonly ownerNative?: boolean
   readonly id?: string
   readonly dataDir: string
   readonly timeoutMs: number

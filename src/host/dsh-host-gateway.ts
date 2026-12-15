@@ -11,6 +11,8 @@ import type { HostAgent, HostControlContext, HostInteractions } from './interact
 import { attachmentError, type DshFileBridge, type DshPromptPart } from './dsh-files.js'
 import { sameFileRefs } from '../core/ports/files.js'
 import type { HostAccess } from './access.js'
+import type { OwnerDeliveries } from './owner-deliveries.js'
+import type { FileRef } from '../core/ports/files.js'
 import { botRequestId, DshSessionHistory, historyError, type HostTitleReader } from './session-history.js'
 
 export interface HostEvent {
@@ -66,6 +68,7 @@ export interface HostWorkspaceController {
 }
 
 export interface DshHostIntegration {
+  readonly ownerDeliveries?: OwnerDeliveries
   readonly host: HostControlContext
   readonly interactions: HostInteractions
   access?: HostAccess
@@ -146,7 +149,7 @@ export class DshHostGateway implements DshGateway {
   }
 
   get fileSupport() {
-    return { input: Boolean(this.files?.prepareInputs), output: Boolean(this.files?.collectOutputs),
+    return { input: Boolean(this.files?.prepareInputs), output: Boolean(this.files?.collectOutputs || this.integration?.ownerDeliveries),
       acceptedMediaTypes: this.files?.acceptedMediaTypes, readOnDemand: this.files?.readOnDemand }
   }
 
@@ -212,6 +215,22 @@ export class DshHostGateway implements DshGateway {
     signal.throwIfAborted()
   }
 
+  async createNativeSession({ route, presetId }: DshCreateSessionRequest, owner: string, signal: AbortSignal): Promise<DshSession> {
+    signal.throwIfAborted()
+    if (!this.integration?.access || route.chatType !== 'direct' || route.executionMode || route.attachmentReading) {
+      throw new BotError('NATIVE_UNAVAILABLE', '当前宿主或聊天不支持原生 DSH 会话。')
+    }
+    this.assertWorkspace(route.workspaceId)
+    // 由宿主分配原生 ID。首次安装工具守卫时就使用 native，与 /resume 保持一致。
+    const created = await abortable(this.controller.create({ workspaceId: route.workspaceId, agentPreset: presetId }), signal)
+    if (!created.sessionId || created.sessionId.startsWith(botSessionPrefix) || this.store.bindingForSession?.(created.sessionId)) {
+      throw new BotError('SESSION_MODE', '宿主没有返回独立的原生会话。')
+    }
+    const session = { route, sessionId: created.sessionId, resumedBy: owner, native: { workspaceId: route.workspaceId } }
+    await this.resumeSession(session, signal)
+    return session
+  }
+
   async createSession(request: DshCreateSessionRequest, signal: AbortSignal): Promise<DshSession> {
     signal.throwIfAborted()
     if ((request.route.executionMode === 'restricted' || request.route.attachmentReading || request.route.workspaceReading) && !this.integration?.access) {
@@ -233,16 +252,23 @@ export class DshHostGateway implements DshGateway {
     const { session, message, requestId } = request
     const route = session.route
     const inputFiles = request.inputFiles ?? []
+    const owner = request.ownerFiles && this.store.getEvent?.(requestId)?.nativeFiles
+    if (request.ownerFiles && (!owner || !session.native?.workspaceId || message.chatType !== 'direct'
+      || session.resumedBy !== message.senderId || owner.sessionId !== session.sessionId
+      || owner.scope.workspaceId !== session.native.workspaceId || !sameFileRefs(owner.inputs, inputFiles)
+      || !this.integration?.access?.canUseOwnerFiles(message))) {
+      throw new BotError('FILE_ACCESS_DENIED', '原生会话附件未通过主人授权检查。')
+    }
     const sharedDiscussion = route.attachmentMessageId !== undefined
     const quotedFiles = sharedDiscussion && !message.attachments?.length && inputFiles.length
       && route.attachmentMessageId === message.replyToMessageId
-    if ((!sameFileRefs(message.attachments, inputFiles) && !quotedFiles) || (inputFiles.length && !this.files?.prepareInputs)
-      || (inputFiles.length && this.files?.readOnDemand && !route.attachmentReading)
+    if ((!sameFileRefs(message.attachments, inputFiles) && !quotedFiles && !owner) || (inputFiles.length && !this.files?.prepareInputs)
+      || (inputFiles.length && this.files?.readOnDemand && !route.attachmentReading && !owner)
       || (inputFiles.length && this.files?.acceptedMediaTypes && inputFiles.some(file => !this.files!.acceptedMediaTypes!.includes(file.mediaType)))) {
       throw new BotError('FILE_INPUT_UNAVAILABLE', '附件未经过授权文件接口，或 DSH 尚未接入此类文件。')
     }
     const scope = request.fileScope
-    if (scope && (scope.workspaceId !== route.workspaceId || scope.platform !== message.platform || scope.accountId !== message.botId
+    if (scope && (scope.workspaceId !== (owner ? session.native?.workspaceId : route.workspaceId) || scope.platform !== message.platform || scope.accountId !== message.botId
       || scope.chatType !== message.chatType || scope.chatId !== message.chatId || scope.ownerId !== message.senderId
       || (scope.threadId ?? '') !== (message.threadId ?? ''))) throw new BotError('ROUTE_MISMATCH', '文件作用域与任务归属不一致。')
     if (route.platform !== message.platform || route.botId !== message.botId
@@ -294,6 +320,8 @@ export class DshHostGateway implements DshGateway {
       throw new BotError('SESSION_BUSY', '当前会话仍有任务运行或等待交互，请先在 DSH 界面处理。')
     }
     const record: TaskRecord = {
+      ownerFiles: request.ownerFiles,
+      confirmTools: session.native && ((owner && inputFiles.length) || this.store.hasNativeInputs?.(session.sessionId)) ? true : undefined,
       requestId, routeKey: routeKey(route), session, message,
       phase: 'prepared', afterSeq: state.cursor, replyAddress: request.replyAddress, createdAt: Date.now(),
       referenceFacts: facts.length ? facts : undefined, inputText: request.inputText,
@@ -305,7 +333,9 @@ export class DshHostGateway implements DshGateway {
     let submitting = false
     let hasNativeInputs = false
     try {
-      const fileContent = inputFiles.length ? await this.files!.prepareInputs!({ session, requestId, message, files: inputFiles,
+      const fileContent = owner && this.integration?.ownerDeliveries
+        ? await this.integration.ownerDeliveries.prepare(record, signal)
+        : inputFiles.length ? await this.files!.prepareInputs!({ session, requestId, message, files: inputFiles,
         includeNative: !binding?.attachmentInputsAdmitted }, signal) : []
       if (!Array.isArray(fileContent) || fileContent.length > 32 || fileContent.some(block => !block || !(block.type === 'text'
         ? typeof block.text === 'string' : block.type === 'file' && typeof block.receiptId === 'string' && !!block.receiptId))
@@ -415,11 +445,24 @@ export class DshHostGateway implements DshGateway {
           const block = object(part)
           return block.type === 'text' && typeof block.text === 'string' ? [block.text] : []
         }).join('\n').trim() : ''
-        const files = record.fileScope && this.files?.collectOutputs ? await this.files.collectOutputs({ task, scope: record.fileScope }, signal) : undefined
+        let files: readonly FileRef[] | undefined
+        let issue = ''
+        if (record.ownerFiles && this.integration?.ownerDeliveries) {
+          try {
+            if (!this.integration.access?.canUseOwnerFiles(record.message)) throw new BotError('FILE_ACCESS_DENIED', '文件权限已变化，无法交付成果。')
+            files = await this.integration.ownerDeliveries.collect({ ...record, turn: ownTurn },
+              events.filter(event => event.seq < end.seq), signal)
+          } catch (error) {
+            signal.throwIfAborted()
+            issue = error instanceof BotError ? error.message : '未能保存本轮交付的文件，请检查成果目录和文件大小。'
+          }
+        } else if (record.fileScope && this.files?.collectOutputs) {
+          files = await this.files.collectOutputs({ task, scope: record.fileScope }, signal)
+        }
         if (files && (!Array.isArray(files) || files.length > 32 || files.some(file => typeof file?.id !== 'string' || !/^[\w-]{1,128}$/.test(file.id)))) {
           throw new BotError('FILE_RESULT_INVALID', '宿主文件桥返回了无效的文件引用。')
         }
-        outcome = text || files?.length ? { task, state: 'completed', text, ...(files?.length ? { files: files.map(file => ({ id: file.id })) } : {}) }
+        outcome = text || files?.length || issue ? { task, state: 'completed', text: [text, issue].filter(Boolean).join('\n'), ...(files?.length ? { files: files.map(file => ({ id: file.id })) } : {}) }
           : failed(task, 'EMPTY_RESULT', '任务已结束，但没有可发送的文字结果，请在 DSH 界面查看。')
       } else if (reason.kind === 'aborted') {
         outcome = { task, state: 'cancelled' }

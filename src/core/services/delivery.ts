@@ -4,6 +4,7 @@ import type { OutboxRecord, TaskRecord } from '../ports/repositories.js'
 import type { ServiceDependencies } from './context.js'
 import { taskLabel } from './task-ref.js'
 import { FileService } from './files.js'
+import { fileCode, OwnerFileService } from './owner-files.js'
 import { BotError } from '../errors.js'
 import { errorLabel } from '../ports/logging.js'
 import type { CommandRegistry } from '../commands/registry.js'
@@ -31,8 +32,13 @@ export class DeliveryService {
     return item.kind === 'command' ? new FileService(this.options.config, auth, this.options.fileStore, this.options.router) : this.files
   }
 
-  private fileWorkspace(item: OutboxRecord): string | undefined {
-    return item.taskId ? this.options.store.getTask(item.taskId)?.fileScope?.workspaceId : undefined
+  private transfers(item: OutboxRecord, signal: AbortSignal, auth = this.authorizationFor(item)) {
+    const files = this.filesFor(item, auth)
+    if (item.ownerWorkspace) {
+      return new OwnerFileService(this.options, files).transfer(item.message, item.ownerWorkspace, item.files ?? [], signal)
+    }
+    const workspace = item.taskId ? this.options.store.getTask(item.taskId)?.fileScope?.workspaceId : undefined
+    return files.outputs(item.message, item.files ?? [], item.taskId ?? item.id, signal, workspace)
   }
 
   format(text: string, sessionId: string, message: ChatMessage, kind: ReplyFormatContext['kind'] = 'command'): string {
@@ -48,6 +54,14 @@ export class DeliveryService {
     const active = this.options.router.currentSession(currentKey)
     if (active ? active.sessionId !== task.session.sessionId : this.options.store.getBinding(currentKey)?.state === 'reset') {
       text = `任务 ${taskLabel(task)}（原会话）的结果：\n` + text
+    }
+    if (task.ownerFiles && this.options.commandAllowed?.(task.message, 'owner.files')) {
+      const results = outcome.state === 'completed' ? outcome.files : undefined
+      const codes = (refs: readonly { id: string }[]) => refs.map(ref => this.options.commandLink('owner.files', fileCode(ref))).join('、')
+      const links = []
+      if (task.message.attachments?.length) links.push('原件 ' + codes(task.message.attachments))
+      if (results?.length) links.push('本版结果 ' + codes(results))
+      if (links.length) text = [...links, text].join('\n')
     }
     return answer ? { text, detail: answer.detail }
       : { text: this.format(text, task.session.sessionId, task.message, outcome.state === 'completed' ? 'answer' : 'notice') }
@@ -65,8 +79,9 @@ export class DeliveryService {
           return store.enqueueOutbox({ ...base, id: id + ':unavailable', kind: 'notice',
             text: '任务需要补充信息，但当前聊天无法提交补充回答。' })
         }
-        const editing = store.getInteraction(interaction.interactionId)?.workspaceEdit
-        const instruction = editing ? '在当前私聊回复「确认」写入，或回复「取消」放弃。' : interaction.kind === 'approval'
+        const saved = store.getInteraction(interaction.interactionId)
+        const instruction = saved?.nativeApproval ? '仅批准这一次操作，请发送 ' + this.options.commandLink('interaction.input', interaction.interactionId + ' 确认') + '，拒绝时将「确认」换成「取消」。'
+          : saved?.workspaceEdit ? '在当前私聊回复「确认」写入，或回复「取消」放弃。' : interaction.kind === 'approval'
           ? '当前 Bot 不提供手动审批入口，请检查后端审批配置。'
           : `回答：${this.options.commandLink('interaction.input', interaction.interactionId + ' 回答内容')}\n多个问题请用 JSON 对象按问题 ID 回答。`
         return store.enqueueOutbox({
@@ -77,7 +92,8 @@ export class DeliveryService {
       return [store.enqueueOutbox({ ...base, id: task.requestId + ':external-wait', kind: 'notice',
         text: '任务正在等待交互，请到 DSH 界面处理。' })]
     }
-    const files = outcome.state === 'completed' ? outcome.files : undefined
+    // 原生会话只发取回入口。/result 和恢复投递均不自动发送文件。
+    const files = !task.ownerFiles && outcome.state === 'completed' ? outcome.files : undefined
     const id = task.requestId + ':result'
     const item = store.getOutbox(id) ?? store.enqueueOutbox({ ...base, files, id, kind: 'result', ...this.formatResult(task, outcome) })
     if (files?.length && !this.options.replies.canSendFiles?.(task.message)) {
@@ -93,7 +109,15 @@ export class DeliveryService {
     let auth: AuthorizationService
     try { auth = this.authorizationFor(item) }
     catch { store.setOutboxState(item.id, 'blocked'); return false }
+    if (item.ownerWorkspace) {
+      try { new OwnerFileService(this.options, this.files).check(item.message, item.ownerWorkspace) }
+      catch { store.setOutboxState(item.id, 'blocked'); return false }
+    }
     const task = item.taskId ? store.getTask(item.taskId) : undefined
+    if (task?.ownerFiles && task.fileScope) {
+      try { new OwnerFileService(this.options, this.files).check(item.message, task.fileScope.workspaceId) }
+      catch { store.setOutboxState(item.id, 'blocked'); return false }
+    }
     const routeMatches = item.routeKey === (task && item.kind !== 'command'
       ? router.taskKeyFor(item.message, task.session) : router.keyFor(item.message))
     if (!auth.allowed(item.message, item.permissions ?? (item.kind === 'command' ? ['help.read'] : ['task.read'])) || !routeMatches
@@ -118,7 +142,7 @@ export class DeliveryService {
     }
     if (item.files?.length) {
       if (!item.address || !replies.canSendFiles?.(item.message)) { store.setOutboxState(item.id, 'blocked'); return false }
-      try { await this.filesFor(item, auth).outputs(item.message, item.files, item.taskId ?? item.id, signal, this.fileWorkspace(item)) }
+      try { await this.transfers(item, signal, auth) }
       catch (error) {
         if (signal.aborted) return false
         if (error instanceof BotError) store.setOutboxState(item.id, error.code === 'FILE_EXPIRED' ? 'expired' : 'blocked')
@@ -172,7 +196,7 @@ export class DeliveryService {
       text: item.text,
       files: item.files,
       replyAddress: item.address,
-      fileTransfers: signal => this.filesFor(item).outputs(item.message, item.files ?? [], item.taskId ?? item.id, signal, this.fileWorkspace(item)),
+      fileTransfers: signal => this.transfers(item, signal),
       sending: async signal => await this.canSend(item, false, signal) && store.claimOutbox(item.id),
       sent: receipt => store.transaction(() => {
         store.setOutboxState(item.id, 'sent')

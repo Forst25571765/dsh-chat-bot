@@ -77,6 +77,13 @@ export class AuthorizationService {
 
   require(message: ChatMessage, permission: string, source?: ChannelIdentity): AuthorizedContext {
     const actor = this.authorize(message, source)
+    if (permission === 'owner.files') {
+      if (!this.isOwner(message) || message.chatType !== 'direct') throw new BotError('OWNER_ONLY', '文件取回仅供主人私聊使用。')
+      this.require(message, 'session.resume')
+      this.require(message, 'file.read')
+      this.require(message, 'file.send')
+      return actor
+    }
     if (workspacePermissions.has(permission)) {
       if (message.chatType !== 'direct' || !this.isOwner(message)) {
         throw new BotError('WORKSPACE_SCOPE', '此工作区功能仅供 Bot 主人在私聊中使用。')
