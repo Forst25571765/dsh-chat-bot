@@ -13,9 +13,15 @@ export function createCommandRegistry(options: { prefixes?: readonly string[]; m
   registry.register({ id: 'help', name: 'help', section: '帮助', access: 'user', aliases: ['session', 'topic'], description: '显示可用命令',
     permissions: ['help.read'], execution: 'control', execute: context => context.help() })
   registerSessionCommands(registry)
-  if (options.ownerNative) registry.register({ id: 'owner.files', name: 'files', section: '文件管理', aliases: ['file'], description: '查看和取回原件及结果',
-    usage: '[短码 | page 页码]', permissions: ['owner.files'], execution: 'serial',
-    execute: ({ services, message, args, signal }) => services.ownerFiles.command(message, args, signal) })
+  if (options.ownerNative) {
+    registry.register({ id: 'owner.files', name: 'files', section: '文件管理', aliases: ['file'], description: '查看和取回原件及结果',
+      usage: '[短码 | page 页码]', permissions: ['owner.files'], execution: 'serial',
+      execute: ({ services, message, args, signal }) => services.ownerFiles.command(message, args, signal) })
+    registry.register({ id: 'owner.permissions', name: 'permissions', section: '任务交互', aliases: ['permission'],
+      description: '调整原生文件工具确认策略', usage: '[strict | bypass | reset | global <strict|bypass>]',
+      permissions: ['owner.permissions'], execution: 'control',
+      execute: ({ services, message, args }) => services.permissions.command(message, args) })
+  }
   registerTaskCommands(registry)
   registerInteractionCommands(registry)
   if (options.memory !== false) registerMemoryCommands(registry)

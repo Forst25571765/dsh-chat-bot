@@ -90,7 +90,7 @@ test('两端按调用者和当前聊天生成帮助，别名共用入口，隐�
   const context = await setupBot(t, { policies: channels, config: { ownerNative: true } })
   const common = ['help', 'new', 'result', 'status', 'stop']
   const admin = [...common, 'input', 'memory', 'remember', 'forget']
-  const owner = [...admin, 'history', 'resume', 'ws', 'files']
+  const owner = [...admin, 'history', 'resume', 'ws', 'files', 'permissions']
   const names = text => [...text.matchAll(/^\/(\w+)\b/gm)].map(match => match[1]).sort()
   for (const channel of [context.qq, context.weixin]) {
     channel.sendFiles = async () => {}

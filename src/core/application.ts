@@ -16,6 +16,7 @@ import { DeliveryService } from './services/delivery.js'
 import { RecoveryService } from './services/recovery.js'
 import { FileService } from './services/files.js'
 import { OwnerFileService } from './services/owner-files.js'
+import { PermissionsService } from './services/permissions.js'
 import { sameFileRefs, type IncomingAttachment } from './ports/files.js'
 
 export interface BotApplicationOptions extends Omit<ServiceDependencies, 'commandLink'> {
@@ -90,6 +91,7 @@ export class BotApplication {
       commandAllowed: (message, id) => this.commandAllowed(message, id) }
     const memory = new MemoryService(dependencies)
     return { memory, files, ownerFiles: new OwnerFileService(dependencies, files),
+      permissions: new PermissionsService(dependencies),
       sessions: new SessionService(dependencies), history: new HistoryService(dependencies, this.historyChoices),
       tasks: new TaskService(dependencies, this.delivery, memory, files),
       interactions: new InteractionService(dependencies) }

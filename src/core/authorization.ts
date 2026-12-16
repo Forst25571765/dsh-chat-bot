@@ -84,6 +84,12 @@ export class AuthorizationService {
       this.require(message, 'file.send')
       return actor
     }
+    if (permission === 'owner.permissions') {
+      if (!this.isOwner(message) || message.chatType !== 'direct') throw new BotError('OWNER_ONLY', '权限策略调整仅供主人私聊使用。')
+      const permissions = this.policy(message)!.permissions
+      if (permissions && !permissions.includes('owner.permissions')) throw new BotError('PERMISSION_DENIED', '当前账号没有调整确认策略的权限。')
+      return actor
+    }
     if (workspacePermissions.has(permission)) {
       if (message.chatType !== 'direct' || !this.isOwner(message)) {
         throw new BotError('WORKSPACE_SCOPE', '此工作区功能仅供 Bot 主人在私聊中使用。')

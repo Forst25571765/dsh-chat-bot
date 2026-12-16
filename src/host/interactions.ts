@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { BotError } from '../core/errors.js'
-import type { InteractionRepository, InputQuestion, InteractionRecord, TaskRecord } from '../core/ports/repositories.js'
+import type { InteractionRepository, InputQuestion, InteractionRecord, OwnerPermissionMode, TaskRecord } from '../core/ports/repositories.js'
 import { inputUnavailableText } from '../core/services/interaction.js'
 import type { DshInteractionResponse } from './dsh-gateway.js'
+import { attachmentReadTool } from './dsh-files.js'
 import { object, type HostEvent, type HostWorkspaceController } from './dsh-host-gateway.js'
 import { botRequestId } from './session-history.js'
 import type { HostScopedTools } from './access.js'
@@ -53,8 +54,13 @@ interface Pending {
 }
 
 const confirmed = new WeakSet<object>()
-export function requiresFileConfirmation(execution: { readonly name: string }): boolean {
-  return !['read_attachment', 'present'].includes(execution.name) && !confirmed.has(execution)
+export function requiresFileConfirmation(execution: { readonly name: string }, mode: OwnerPermissionMode = 'strict'): boolean {
+  return mode !== 'bypass' && ![attachmentReadTool, 'present'].includes(execution.name) && !confirmed.has(execution)
+}
+
+export function shouldConfirmTool(execution: { readonly name: string }, task?: TaskRecord,
+  modeForTask?: (task: TaskRecord) => OwnerPermissionMode): boolean {
+  return Boolean(task?.confirmTools && requiresFileConfirmation(execution, modeForTask?.(task) ?? 'strict'))
 }
 
 interface ToolCall {
@@ -73,7 +79,8 @@ export class HostInteractions {
   constructor(private readonly ctx: HostControlContext, private readonly store: InteractionRepository,
     private readonly lifetime: AbortSignal, private readonly timeoutMs = 300_000,
     private readonly canInteract: (task: TaskRecord) => boolean = () => false,
-    private readonly canAnswer: (task: TaskRecord) => boolean = () => false) {
+    private readonly canAnswer: (task: TaskRecord) => boolean = () => false,
+    private readonly modeForTask?: (task: TaskRecord) => OwnerPermissionMode) {
     this.disposers = [
       ctx.on('session/event', (session, event) => {
         const id = botRequestId(event as HostEvent)
@@ -104,7 +111,7 @@ export class HostInteractions {
     const decision = await next()
     const agent = execution.agent
     const task = agent && this.taskFor(agent)
-    if (!agent || !task?.confirmTools || !requiresFileConfirmation(execution)
+    if (!agent || !task || !shouldConfirmTool(execution, task, this.modeForTask)
       || ['deny', 'cancel'].includes(String(object(decision).kind))) return decision
     const allowed = await this.confirmNative(agent, execution.name, execution.arguments, execution.signal)
     if (!allowed || this.taskFor(agent)?.requestId !== task.requestId) return { kind: 'deny', reason: '主人未确认本次操作。' }
@@ -141,7 +148,7 @@ export class HostInteractions {
     const permitted = !task.cancelRequested && !task.session.route.attachmentReading
       && task.session.route.executionMode !== 'restricted' && this.canInteract(task)
     if (kind === 'approval') {
-      if (permitted && task.confirmTools) {
+      if (permitted && shouldConfirmTool({ name: request.toolName ?? 'DSH' }, task, this.modeForTask)) {
         return this.confirmNative(agent, request.toolName ?? 'DSH', { reason: request.reason, arguments: request.arguments }, request.signal)
           .then(allowed => allowed ? 'allowed-once' : 'rejected')
       }

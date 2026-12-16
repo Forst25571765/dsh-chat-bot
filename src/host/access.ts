@@ -2,9 +2,9 @@ import { BotError } from '../core/errors.js'
 import type { AuthorizationService } from '../core/authorization.js'
 import type { ChatMessage } from '../core/contracts.js'
 import type { BackendSession, ConversationRoute } from '../core/ports/backend.js'
-import type { BotRepository } from '../core/ports/repositories.js'
+import type { BotRepository, OwnerPermissionMode, TaskRecord } from '../core/ports/repositories.js'
 import type { HostAgent, HostControlContext } from './interactions.js'
-import { requiresFileConfirmation } from './interactions.js'
+import { shouldConfirmTool } from './interactions.js'
 import { attachmentReadTool } from './dsh-files.js'
 import { object, type HostEvent } from './dsh-host-gateway.js'
 import { botRequestId } from './session-history.js'
@@ -34,7 +34,7 @@ export class HostAccess {
   constructor(private readonly host: HostControlContext,
     private readonly store: Pick<BotRepository, 'getTask' | 'pendingTasksForSession' | 'bindingForSession' | 'sessionHistory'>,
     private readonly auth: AuthorizationService, private readonly workspaceIds: readonly string[] = [],
-    private readonly workspaceEditing = false) {
+    private readonly workspaceEditing = false, private readonly modeForTask?: (task: TaskRecord) => OwnerPermissionMode) {
     if (!host.tools?.guard) throw new BotError('HOST_ACCESS_UNAVAILABLE', 'DSH 缺少全局工具执行守卫，Bot 未启动。')
     this.dispose = host.tools.guard(execution => {
       const agent = execution.agent
@@ -171,7 +171,7 @@ export class HostAccess {
   private denial(agent: HostAgent, execution: Execution): string | undefined {
     try {
       const task = this.currentTask(agent)
-      if (task.confirmTools && requiresFileConfirmation(execution)) return '本次操作尚未得到主人确认。'
+      if (shouldConfirmTool(execution, task, this.modeForTask)) return '本次操作尚未得到主人确认。'
       if (task.session.route.attachmentReading) {
         return execution.name === attachmentReadTool ? undefined : '附件只读会话不能执行此操作。'
       }

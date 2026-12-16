@@ -27,6 +27,7 @@ import { ManagedDshFiles } from '../host/native-attachments.js'
 import { OwnerDeliveries } from '../host/owner-deliveries.js'
 import { resolveBotStorePath } from '../storage/location.js'
 import { DshHostGateway, type DshHostIntegration, type HostSessionController, type HostWorkspaceRegistry } from '../host/dsh-host-gateway.js'
+import type { TaskRecord } from '../core/ports/repositories.js'
 import { HostInteractions, type HostControlContext } from '../host/interactions.js'
 import { createQqClient, QqAdapter } from '../channels/qq/index.js'
 import { qqReplyPolicy } from '../channels/qq/reply.js'
@@ -170,10 +171,12 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
       } else throw new BotError('CHANNEL_CONFIG', '启用的渠道尚未提供客户端工厂。')
       bindings.push({ ...deployment, adapter, authorization: { ...deployment, groupSessionMode: deployment.groupSessionMode ?? config.groupSessionMode } })
     }
+    const modeForTask = (task: TaskRecord) => bot?.application.services.permissions.modeForTask(task) ?? 'strict'
     interactions = new HostInteractions(host, store, lifetime, config.interactionTimeoutMs,
       task => Boolean(bot?.auth.allowed(task.message, ['chat.submit']) && bot.auth.isAdministrator(task.message)
         && bot.auth.canContinue(task.message, task.session)),
-      task => bot?.application.commandAllowed(task.message, 'interaction.input') === true)
+      task => bot?.application.commandAllowed(task.message, 'interaction.input') === true,
+      modeForTask)
     const integration: DshHostIntegration = { host, interactions, ownerDeliveries }
     const gateway = new DshHostGateway(host.sessionController, host.workspaceRegistry, store, integration, dshFiles)
     bot = createBot({ config, store, gateway, channels: bindings, log, commands: options.commands, fileStore })
@@ -181,7 +184,7 @@ export async function startDshBot(config: BotConfig, deployments: readonly Chann
     if (host.tools?.register && bindings.length) workspaceIds.add(config.workspaceId)
     const editorFs = config.workspaceIds?.some(id => id !== config.workspaceId) && bindings.length > 0
       ? workspaceEditFileSystem(host) : undefined
-    access = integration.access = new HostAccess(host, store, bot.auth, [...workspaceIds], Boolean(editorFs))
+    access = integration.access = new HostAccess(host, store, bot.auth, [...workspaceIds], Boolean(editorFs), modeForTask)
     if (workspaceIds.size) {
       if (!host.tools?.register) throw new BotError('WORKSPACE_FILES', '额外工作区需要 DSH 工具注册服务。')
       const registry = { register: host.tools.register.bind(host.tools) }

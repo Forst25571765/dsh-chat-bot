@@ -9,7 +9,7 @@ import type { OwnerFileEntry } from '../core/ports/repositories.js'
 
 export type { SessionBinding, TaskRecord, InputQuestion, InteractionRecord, CommandRecord, OutboxRecord } from '../core/ports/repositories.js'
 import type { BackendSession } from '../core/ports/backend.js'
-import type { BotRepository, SessionHistoryRepository, SessionBinding, TaskRecord, InteractionRecord, CommandRecord, OutboxRecord, EventRecord, MemoryItem, ReplyContextRecord } from '../core/ports/repositories.js'
+import type { BotRepository, SessionHistoryRepository, SessionBinding, TaskRecord, InteractionRecord, CommandRecord, OutboxRecord, EventRecord, MemoryItem, ReplyContextRecord, OwnerPermissionMode } from '../core/ports/repositories.js'
 
 export interface AttachmentUse {
   readonly active: boolean
@@ -80,6 +80,7 @@ export class BotStore implements BotRepository {
           session_id TEXT NOT NULL, origin TEXT NOT NULL, pending INTEGER NOT NULL, version INTEGER);
         CREATE INDEX IF NOT EXISTS owner_files_scope ON owner_files(scope, pending, session_id);
         CREATE TABLE IF NOT EXISTS workspace_selections (scope TEXT PRIMARY KEY, workspace_id TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS owner_permissions (scope TEXT PRIMARY KEY, mode TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, scope TEXT NOT NULL, deleted INTEGER NOT NULL, data TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS memories_scope ON memories(scope, deleted);
         CREATE TABLE IF NOT EXISTS reply_contexts (id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -374,6 +375,17 @@ export class BotStore implements BotRepository {
       const clear = this.db.prepare('DELETE FROM selected_sessions WHERE key = ?')
       for (const session of clearSessions) clear.run(session)
     })
+  }
+
+  getOwnerPermission(scope: string): OwnerPermissionMode | undefined {
+    const row = this.db.prepare('SELECT mode FROM owner_permissions WHERE scope = ?').get(scope)
+    const mode = row && String(row.mode)
+    return mode === 'strict' || mode === 'bypass' ? mode : undefined
+  }
+
+  setOwnerPermission(scope: string, mode: OwnerPermissionMode | undefined): void {
+    if (mode === undefined) this.db.prepare('DELETE FROM owner_permissions WHERE scope = ?').run(scope)
+    else this.db.prepare('INSERT OR REPLACE INTO owner_permissions VALUES (?, ?)').run(scope, mode)
   }
 
   getEvent(id: string): EventRecord | undefined {

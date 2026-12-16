@@ -2,6 +2,14 @@ import type { ChatMessage, ReplyAddress, ReplyContent } from '../contracts.js'
 import type { BackendSession, TaskOutcome } from './backend.js'
 import type { FileDescriptor, FileOrigin, FileRef, FileScope } from './files.js'
 
+export type OwnerPermissionMode = 'strict' | 'bypass'
+
+export interface OwnerPermissionState {
+  readonly global?: OwnerPermissionMode
+  readonly workspace?: OwnerPermissionMode
+  readonly effective: OwnerPermissionMode
+}
+
 export interface OwnerFileEntry extends FileRef {
   readonly sessionId: string
   readonly origin: FileOrigin
@@ -153,6 +161,8 @@ export interface BotRepository {
   resetBinding(key: string, requestId: string): void
   getWorkspaceSelection?(key: string): string | undefined
   setWorkspaceSelection?(key: string, workspaceId: string, clearSessions?: readonly string[]): void
+  getOwnerPermission?(scope: string): OwnerPermissionMode | undefined
+  setOwnerPermission?(scope: string, mode: OwnerPermissionMode | undefined): void
   bindingHistory(key: string): SessionBinding[]
   getTask(id: string): TaskRecord | undefined
   saveTask(task: TaskRecord): void
@@ -193,4 +203,6 @@ export type CommandRepository = Pick<BotRepository, 'getCommand' | 'saveCommand'
 export type OutboxRepository = Pick<BotRepository, 'enqueueOutbox' | 'getOutbox' | 'outboxWithState' | 'hasPendingReplies' | 'setOutboxState' | 'claimOutbox'>
 export type BackendRepository = Pick<BotRepository, 'getBinding' | 'getTask' | 'saveTask' | 'pendingTasksForSession'>
   & Partial<Pick<BotRepository, 'saveBinding' | 'sessionHistory' | 'bindingForSession' | 'getEvent' | 'hasNativeInputs'>>
+export type PermissionsRepository = Pick<BotRepository, 'getOwnerPermission' | 'setOwnerPermission'>
 export type InteractionRepository = Pick<BotRepository, 'getTask' | 'saveTask' | 'pendingTasksForSession' | 'getInteraction' | 'saveInteraction' | 'interactionsForTask'>
+  & Partial<Pick<BotRepository, 'getOwnerPermission'>>
