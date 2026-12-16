@@ -1,217 +1,268 @@
 # DSH 多平台机器人架构
 
-本文说明当前代码的组件、职责、依赖和运行语义。[README](./README.md)提供配置与运行方式，[三模块分工文档](./三模块划分与接口约定.md)维护责任边界和验收分工。
+本文从一条 QQ 或微信消息出发，介绍插件如何选择 DSH 会话、执行任务并把结果发回原聊天。
 
-## 1. 系统组成与能力边界
+[消息流程](#3-消息处理流程) · [权限](#4-用户身份与权限) · [会话](#5-会话与工作区管理) · [命令](#6-命令注册与扩展) · [文件](#7-附件与文件管理) · [投递恢复](#9-回复与任务恢复) · [扩展接口](#11-公共接口与扩展方式)
 
-一个逻辑 Bot 统一持有授权、命令、会话、任务、长期记忆、状态存储和恢复循环，再挂载多个渠道账号。QQ 使用现有官方 SDK；微信由实际协议客户端通过接口接入。
+## 1. 系统概述
 
-| 能力 | 当前实现 |
+一个逻辑 Bot 可以同时连接多个 QQ 和微信账号。QQ 使用官方 SDK，支持私聊和授权群里的 @ 消息。微信通过内置的 ClawBot（iLink）客户端接入，目前支持私聊。
+
+两个渠道共用命令、授权、会话管理和任务恢复逻辑。DSH 负责模型、预设、会话历史和工具执行。插件记录聊天与 DSH 会话的对应关系，并跟踪每个请求的处理和投递结果。
+
+例如，主人在手机上请机器人修改周报。渠道接收文档，核心检查会话和文件权限，DSH 处理文档并交付成品。主人用 `/file` 选择版本后，插件通过原账号发送文件。
+
+日常操作见 [README](./README.md)，安装和接入见[配置与部署指南](./配置与部署指南.md)，代码归属和测试见[三模块分工与接口约定](./三模块划分与接口约定.md)。
+
+## 2. 整体架构
+
+[插件入口](./src/index.ts)读取配置后调用 [startDshBot](./src/runtime/create-bot.ts)，连接宿主、存储和渠道。`createBot` 把这些实现传给核心，多个渠道账号共用一个 `BotRuntime`。
+
+```mermaid
+flowchart TB
+    QQ["QQ 适配器"] --> Runtime["BotRuntime · 去重与排队"]
+    WX["微信适配器"] --> Runtime
+    Runtime --> App["BotApplication · 授权与事件分类"]
+    App --> Registry["CommandRegistry · 命令分发"]
+    App --> Services["会话与历史、任务、交互、记忆、文件"]
+    Registry --> Services
+    Services --> Gateway["BackendGateway"]
+    Gateway --> DSH["DshHostGateway · DSH 会话与工具"]
+    Services --> Store["仓储接口 · SQLite 与本地文件"]
+    App --> Delivery["DeliveryService · 回复投递"]
+    Recovery["RecoveryService · 任务恢复"] --> Delivery
+    Delivery --> Store
+    Delivery --> Channels["ChannelRegistry · 找到原账号"]
+```
+
+| 要了解的内容 | 从这里读起 |
 | --- | --- |
-| QQ | 官方 SDK、私聊与群 @、文字收发、被动回复和恢复地址、渠道专属显示与时效策略。 |
-| 微信 | 内置 ClawBot（iLink）私聊客户端（文字、语音转写、CDN AES-128-ECB 图片/文档入站、引用消息上下文）、扫码登录、独立 echo、私有存储、就绪/重连、输入态提示、Markdown 纯文本排版、新鲜 `contextToken` 兜底及动态回复恢复；保留外部客户端注入。 |
-| 核心业务 | 分渠道授权、统一队列与去重、注册命令、共享/按成员会话、任务控制、管理员自动审批与补充输入。 |
-| 长期记忆 | 显式保存、列表、删除、按受众范围检索，并将选中资料交给目标 DSH 回合。 |
-| 文件扩展 | Bot 私有存储及过期清理、DSH 原生图片与通用附件、附件只读讨论和 PDF 按页提取。渠道适配器接入文件收发及原附件消息引用，可注入文件桥登记产物并恢复投递。 |
-| 后端 | 固定版本 DSH 的会话、任务及原生交互适配；模型配置与凭据由 DSH 管理。 |
-| 持久化 | SQLite schema v3，保留历史请求和会话引用，记录事件分类、逻辑身份、记忆和回复上下文。 |
+| 插件如何启动、装配和停止 | [runtime/config.ts](./src/runtime/config.ts)、[runtime/create-bot.ts](./src/runtime/create-bot.ts) |
+| 平台事件如何变成统一消息 | [QQ 适配器](./src/channels/qq/adapter.ts)、[微信适配器](./src/channels/weixin/adapter.ts)、[消息契约](./src/core/contracts.ts) |
+| 如何排队、判断权限和分发请求 | [BotRuntime](./src/core/bot.ts)、[BotApplication](./src/core/application.ts)、[AuthorizationService](./src/core/authorization.ts) |
+| 命令如何调用业务服务 | [内置命令](./src/commands/)、[命令上下文](./src/core/commands/types.ts)、[核心服务](./src/core/services/) |
+| 如何调用 DSH 和保存状态 | [核心接口](./src/core/ports/)、[宿主适配](./src/host/)、[存储实现](./src/storage/) |
+| 如何生成和发送回复 | [公共排版](./src/formatting/)、[DeliveryService](./src/core/services/delivery.ts)、[ChannelRegistry](./src/core/channels.ts) |
 
-QQ 真实连接与收发、DSH→CFFF 问答有独立验证；完整平台往返按具体部署核对宿主结果与平台投递。微信模拟联调通过不能替代真实协议验收。管理页面、自动身份关联、自动提炼记忆及插件热加载尚未实现。
+`core` 通过接口访问渠道、后端与存储。平台 SDK、DSH 服务和 SQLite 的具体实现由装配层传入。这样可以单独启动微信，也可以在测试中用受控的后端和渠道运行同一套业务逻辑。
 
-## 2. 分层与依赖
+## 3. 消息处理流程
+
+1. **适配器接收消息**，提供 `ChatMessage`、回复地址和可按需读取的附件。QQ 会去掉群消息开头指向机器人的 @ 标记。微信将引用内容与本次输入分开。
+2. **`BotRuntime` 去重并排队**，先核对注册账号，再过滤正在处理或近期处理过的重复事件。普通消息通常按会话排队。在同一主人私聊中，切换工作区和后续提问按顺序执行。
+3. **`BotApplication` 检查权限并分类**，将事件记为任务、命令或摘要展开。首次分类、工作区、命令 ID 和参数随事件保存，重投时沿用原记录。
+4. **核心服务执行请求**。普通任务由 [TaskService](./src/core/services/task.ts) 取得会话、附件和可见记忆，交给 DSH。命令调用对应服务。展开请求读取先前回答的详细摘要。
+5. **投递服务把结果发回原聊天**。任务结果、命令回执和详细摘要进入待发记录表 `outbox`。发送前复核权限和回复地址，发送后记录渠道回执。
+
+### 为什么要区分消息、任务和回合
+
+同一条平台消息可能被多次投递。[requestIdFor](./src/core/session-router.ts) 根据平台、账号、聊天类型、聊天、话题和消息 ID 生成稳定的请求 ID。切换工作区或修改命令别名后，重复事件仍能找到原请求。
+
+[宿主适配器](./src/host/dsh-host-gateway.ts)把请求关联到实际的 DSH 会话和回合。提交结果不明时，先查找原请求。等待超时只结束本次等待，用户发送 `/stop` 才会请求宿主取消任务。
+
+## 4. 用户身份与权限
+
+`CHAT_BOT_ID` 标识逻辑 Bot，默认值为 `default`。渠道账号由 `platform` 和 `accountId` 共同标识。`ChatMessage.botId` 存放渠道账号，`Principal.botId` 存放逻辑 Bot ID。QQ 和微信中相同的用户 ID 分别授权。
+
+[AuthorizationService](./src/core/authorization.ts) 先检查渠道准入，再检查命令和具体资源。默认开放普通私聊。关闭 `publicChat` 后，普通用户需要进入用户白名单。QQ 群始终需要进入群白名单。
+
+| 身份 | 默认能力 |
+| --- | --- |
+| 普通用户 | 对话、只读附件讨论、查看帮助、开启自己的会话、查询和控制本人的任务 |
+| 额外管理员 | 由 `adminUserIds` 指定，可使用操作会话、回答交互问题和管理获准的记忆空间 |
+| 主人 | 由 `ownerUserId` 指定，拥有管理员能力，还可在私聊中管理工作区、查看完整历史、接续原生会话和使用已开启的文件服务 |
+
+QQ 群主和群管理员身份不会自动授予 Bot 管理权限。任务操作始终核对原渠道账号、聊天和提交者。即使多人共享一份附件讨论，每个人也只能停止自己的任务。
+
+### 哪些操作要确认
+
+[HostAccess](./src/host/access.ts) 根据会话类型限制可用工具，执行时复查任务、回合和用户身份。[HostInteractions](./src/host/interactions.ts) 处理宿主审批与交互，宿主明确拒绝的操作仍然禁止执行。
+
+| 场景 | 处理方式 |
+| --- | --- |
+| 管理员常规操作 | 插件对当前仍获授权的管理员任务自动应答 DSH 审批。模型需要补充信息时，通过 `/input` 回答 |
+| 主人在额外工作区的普通会话中修改文件 | [编辑工具](./src/host/workspace-edit.ts)先展示修改预览。主人在原私聊回复 `确认` 或 `取消`，写入前工具会再核对文件版本 |
+| 主人在原生会话中处理上传文件 | 从首次处理附件开始，机器人在该会话中每次调用工具都要请主人确认，`read_attachment` 和 `present` 除外。主人通过 `/input 交互ID 确认` 或 `/input 交互ID 取消` 回答 |
+
+## 5. 会话与工作区管理
+
+[SessionRouter](./src/core/session-router.ts) 按工作区、平台账号、聊天类型、聊天和话题查找会话。群成员、执行权限和原附件消息会进一步区分会话。管理员变为普通用户后，下一次普通对话进入受限会话。
+
+| 使用场景 | 会话如何选择 | 工具范围 |
+| --- | --- | --- |
+| 普通用户对话 | 私聊独立，群内按成员隔离 | 公开网页搜索和读取 |
+| 管理员常规对话 | 私聊按聊天绑定，群内可配置共享或按成员隔离 | 宿主预设和策略允许的工具 |
+| QQ 群附件讨论 | 同群、同话题引用同一条原附件消息时共享讨论记录 | 只读本次授权的附件 |
+| 普通私聊附件 | 按原附件消息建立独立讨论 | 只读本人授权的附件 |
+| 主人切换到额外工作区 | 使用该项目的普通会话 | 列目录、搜索、读取，以及获准后预览和确认修改 |
+| 主人接续或创建原生会话 | 直接使用 DSH 中的项目会话 | 原生项目工具，启用文件服务后可处理和交付文件 |
+
+### 切换项目与接续会话
+
+- `/ws use` 保存当前私聊选中的工作区，结束此前的接续，回到该项目的普通会话。QQ 和微信分别记住各自的选择。
+- `/resume` 通过完整 ID 选中旧会话。后续消息沿用该会话实际所属的工作区，`/ws` 的选择保持不变。
+- `/new` 在 `/ws` 选中的工作区开始新会话。默认先重置绑定，下一条普通消息到达时再创建。开启 `CHAT_BOT_OWNER_NATIVE=1` 后，主人私聊发送 `/new` 会立即创建并选中原生 DSH 会话。
+
+例如，主人用 `/ws use 周报` 选择周报项目，再用 `/resume` 接续预算项目的原生会话。此时提问和处理文件都在预算项目中进行。发送 `/new` 后，新会话属于周报项目。
+
+查询或停止附件任务时，[TaskService](./src/core/services/task.ts) 还会核对命令接收和执行时的工作区。即使指定了任务 ID，切换项目后也需要先回到原项目才能操作之前的附件任务。
+
+[SessionService](./src/core/services/session.ts) 在重置前检查排队、运行中的任务和待发回复。即使原会话已从 DSH 删除，确认删除且没有未完成的任务或回复后，`/new` 也能解除失效绑定。普通会话迁移、归档或暂时无法访问时保留原绑定。
+
+### 历史查询和接续权限
+
+[HistoryService](./src/core/services/history.ts) 合并插件保存的会话绑定与 [DSH 历史](./src/host/session-history.ts)。主人在私聊中能查到本 Bot 的跨平台记录，包括其他用户的私聊、群聊和附件讨论，以及 DSH 可列出的原生会话。
+
+普通用户和额外管理员需要 `CHAT_BOT_HISTORY` 授权，只能查本渠道账号下自己的会话。授权中启用 `resume` 后才允许接续。查询候选号在原私聊中有效 10 分钟，进程重启后需重新查询。
+
+接续普通会话时，目标必须属于本人在同一私聊中的普通对话。只读附件讨论通过引用原消息继续。主人还可接续 DSH 允许恢复的原生会话。切换前会检查当前会话和目标会话是否空闲。
+
+## 6. 命令注册与扩展
+
+[命令注册器](./src/commands/index.ts)在启动时合并内置命令、扩展命令和部署配置。运行后[注册表](./src/core/commands/registry.ts)冻结。命令 ID 用于配置、授权和事件重放，名称和别名供聊天时输入。
+
+| 稳定 ID | 默认入口 | 调度 | 处理内容 |
+| --- | --- | --- | --- |
+| `help` | `/help`、`/session`、`/topic` | `control` | 生成当前用户的帮助菜单 |
+| `session.new` | `/new` | `idle` | 检查会话空闲状态并开始新会话 |
+| `task.status` | `/status` | `control` | 查看本人任务 |
+| `task.stop` | `/stop` | `control` | 请求取消本人任务 |
+| `task.result` | `/result` | `control` | 重新取得任务结果 |
+| `interaction.input` | `/input` | `control` | 回答问题或确认操作 |
+| `session.history` | `/history` | `control` | 查找会话、查看当前来源或读取原文 |
+| `session.resume` | `/resume` | `serial` | 接续已有会话 |
+| `workspace.select` | `/ws` | `serial` | 列出、切换、重命名或汇总工作区 |
+| `owner.files` | `/files`、`/file` | `serial` | 列出或取回文件 |
+| `memory.list` | `/memory` | `control` | 列出可见记忆 |
+| `memory.remember` | `/remember` | `serial` | 保存记忆 |
+| `memory.forget` | `/forget` | `serial` | 删除记忆 |
+
+`serial` 与普通消息排队执行。`control` 使用独立的控制队列，因此模型回答期间仍可查询或停止任务。`idle` 也走控制队列，由服务检查是否可以切换会话。默认前缀为 `/` 和反斜杠，输入 `//new` 会把 `/new` 当作普通文本发给模型。
+
+### 帮助菜单如何生成
+
+`access` 可设为 `user` 或 `admin`，省略时按 `admin` 处理。默认对普通用户开放 `/help`、`/new`、`/status`、`/stop` 和 `/result`。`/history`、`/resume` 还要检查私聊授权。`/ws` 和 `/files` 限主人私聊，文件命令仅在原生会话功能开启时注册。
+
+`/help` 先筛选有权执行的命令，再由 [describeCommand](./src/core/commands/help.ts) 按当前聊天、可用工具和渠道能力调整子命令。比如渠道缺少文件发送能力时，`/files` 只展示列表用法。恢复待发的帮助消息时，插件会重新生成菜单。
+
+### 如何添加命令
+
+1. 在 [commands](./src/commands/) 注册内置命令。外部扩展可传给 `createBot` 或 `startDshBot` 的 `commands` 参数，也可以通过宿主的 `botCommands` 服务提供。
+2. 在 `CommandDefinition` 中声明稳定 ID、名称、帮助分组、访问级别、业务权限和调度方式。处理函数通过 `CommandContext.services` 调用核心服务。
+3. 用不同身份检查菜单和实际执行结果。`forCommand` 将命令声明的权限限定在本条消息，渠道 `permissions` 仍是上限，资源归属由业务服务核实。
+
+`CHAT_BOT_COMMANDS` 支持停用、改名、配置别名和修改访问级别。`access` 中的未知 ID 或非法级别会阻止启动。`disabled`、`names`、`aliases` 中拼错的 ID 目前会被忽略。重名和别名冲突会在注册时报告。
+
+## 7. 附件与文件管理
+
+[FileService](./src/core/services/files.ts) 核对上传者、聊天、工作区及文件限制，随后读取渠道提供的字节流。[LocalFileStore](./src/storage/file-store.ts) 保存文件内容和元数据。业务记录用 `FileRef` 引用文件，渠道发送时才取得经过授权的 `FileTransfer`。
+
+### 只读附件讨论
 
 ```mermaid
 flowchart LR
-    QQ["QQ 适配器"] <--> Runtime["BotRuntime：统一收发、去重、队列"]
-    WX["微信适配器"] <--> Runtime
-    Runtime --> App["BotApplication：授权、事件分类、命令执行"]
-    App --> Registry["CommandRegistry"]
-    App --> Services["Session / Task / Interaction / Memory"]
-    Services --> Backend["BackendGateway 接口"]
-    Services --> Repositories["仓储接口与事务单元"]
-    Backend --> DSH["DshHostGateway / HostInteractions"]
-    Repositories --> SQLite["BotStore"]
-    App --> Delivery["DeliveryService / RecoveryService"]
-    Delivery --> Channels["ChannelRegistry：按原账号分派"]
-    Channels --> QQ
-    Channels --> WX
+    Upload["上传附件"] --> Save["校验并保存原件"]
+    Save --> Chat["按原消息定位只读会话"]
+    Quote["引用原附件追问"] --> Chat
+    Chat --> Read["读取授权附件"]
+    Read --> Reply["回复提问者"]
 ```
 
-| 层 | 主要职责 | 依赖规则 |
-| --- | --- | --- |
-| core | 统一身份、授权、命令机制、服务、调度与恢复。 | 只使用核心契约和接口，不导入渠道 SDK、具体宿主或 SQLite，不读取环境变量。 |
-| commands | 内置帮助、会话、任务、交互和记忆命令。 | 使用命令上下文与核心服务，不直接发送平台消息或执行 SQL。 |
-| channels | 平台连接、消息归一化、回复策略和协议上下文。 | 实现渠道接口，不维护业务会话、任务或长期记忆。 |
-| host | 把后端接口映射到 DSH 服务，校验原生回合与交互。 | 通过窄仓储接口保存协议回执，不决定用户的业务授权。 |
-| storage | SQLite、身份文件定位、持久化和数据版本处理。 | 实现核心仓储接口，事务不跨网络等待。 |
-| runtime | 读取配置、注册账号、装配实现和管理生命周期。 | 可以依赖具体实现，向核心注入归一化配置。 |
+在授权 QQ 群里，小明上传预算表并 @ 机器人后，小红可以引用原消息并 @ 机器人追问。两人共享文件和讨论记录，任务各自独立。对同一附件的提问按顺序提交到 DSH，群附件讨论跳过长期记忆注入。主人参与这类讨论时同样只能读取附件。
 
-### 2.1 代码位置
+[附件读取工具](./src/host/read-attachment.ts)支持 Word、带文字层的 PDF 和文本文件。图片由 [ManagedDshFiles](./src/host/native-attachments.ts) 交给支持图片输入的模型。
 
-| 位置 | 组件 |
-| --- | --- |
-| [core/contracts.ts](./src/core/contracts.ts)、[core/config.ts](./src/core/config.ts) | 消息、渠道账号、主体、回复引用和核心配置。 |
-| [core/bot.ts](./src/core/bot.ts) | BotRuntime，共享去重与队列；兼容 runBot 单渠道入口。 |
-| [core/application.ts](./src/core/application.ts) | BotApplication、稳定事件分类、命令执行协调。 |
-| [core/authorization.ts](./src/core/authorization.ts) | AuthorizationService、命令访问策略、请求授权视图和资源归属校验。 |
-| [host/access.ts](./src/host/access.ts) | DSH 工具过滤与执行守卫，核对当前身份及原任务回合。 |
-| [core/channels.ts](./src/core/channels.ts) | ChannelRegistry、账号就绪状态、策略与恢复分派。 |
-| [core/commands/registry.ts](./src/core/commands/registry.ts)、[types.ts](./src/core/commands/types.ts) | 命令定义、前缀/别名解析、帮助和上下文。 |
-| [core/session-router.ts](./src/core/session-router.ts)、[services/session.ts](./src/core/services/session.ts) | 会话作用域、绑定、创建及新会话操作。 |
-| [services/task.ts](./src/core/services/task.ts)、[interaction.ts](./src/core/services/interaction.ts) | 任务执行、查询、停止、结果与交互回答。 |
-| [services/memory.ts](./src/core/services/memory.ts) | 记忆空间授权、显式读写、检索与引用预算。 |
-| [ports/files.ts](./src/core/ports/files.ts)、[services/files.ts](./src/core/services/files.ts)、[host/dsh-files.ts](./src/host/dsh-files.ts) | 文件契约、字节流存储、业务归属授权与 DSH 文件桥扩展。 |
-| [services/delivery.ts](./src/core/services/delivery.ts)、[recovery.ts](./src/core/services/recovery.ts) | 投递状态、发送前检查、原任务跟踪与回复恢复。 |
-| [core/ports/](./src/core/ports/) | 渠道、后端、日志及分职责仓储接口。 |
-| [commands/](./src/commands/) | 内置命令注册模块。 |
-| [channels/qq/](./src/channels/qq/) | index 统一入口；types 定义契约，client 创建 SDK 客户端，adapter 转换消息，config/reply 维护配置与回复策略。 |
-| [channels/weixin/](./src/channels/weixin/) | index 统一入口、types 契约、store 私有凭据与游标、ilink 协议层、media CDN 媒体解密下载、client ClawBot 长轮询与上下文兜底、reply 私聊排版、login 扫码登录、adapter 消息适配与恢复。 |
-| [host/](./src/host/) | DSH 协议实现和原入口兼容门面。 |
-| [storage/](./src/storage/) | BotStore 与逻辑 Bot 的数据文件定位。 |
-| [runtime/](./src/runtime/) | createBot、startDshBot 和环境配置读取。 |
-| [index.ts](./src/index.ts)、[standalone.ts](./src/standalone.ts)、[weixin-login.ts](./src/weixin-login.ts)、[weixin-echo.ts](./src/weixin-echo.ts) | DSH 插件入口、QQ 独立 echo 联调入口、微信扫码登录入口和微信独立 echo 入口。 |
+### 主人原生会话中的文件交付
 
-## 3. 身份与会话作用域
-
-| 标识 | 含义 |
-| --- | --- |
-| 逻辑 Bot ID | 独立于平台账号的核心标识，默认是 `default`，通过 CHAT_BOT_ID 配置。 |
-| 渠道账号 | `platform + accountId`。QQ 使用 AppID；微信使用接入账号的稳定 ID。 |
-| ChatMessage.botId | 兼容消息字段，仍表示渠道账号，不改成逻辑 Bot ID。 |
-| Principal | 逻辑 Bot、平台、渠道账号及发送者的组合身份。 |
-| 会话作用域 | 工作区、平台、渠道账号、聊天类型、聊天、话题以及可选成员。数据文件归属于一个逻辑 Bot。 |
-
-装配层把适配器实例绑定到账号，BotRuntime 验证消息来源与注册绑定一致。正文、模型输出和消息中的同名 ID 不能自行选择账号或继承其他平台权限。
-
-管理员私聊按聊天绑定，群操作会话支持共享或按成员模式。普通用户始终使用独立 restricted 绑定，群聊再按成员隔离；普通人的 new 只影响自己。身份变化选择另一组绑定，不向普通会话复用操作历史。不同渠道、账号和工作区默认保持独立。共用核心、模型或 Preset 不自动合并历史与个人记忆。
-
-SessionRouter 保存创建意图，再通过后端创建并记录实际会话。已有绑定继续使用原 Session；新建会话采用中性 ID。请求摘要包含平台、账号、聊天和消息身份，旧请求前缀作为不透明标识保留，不承担授权判断。
-
-## 4. 消息、命令与任务流程
-
-```text
-渠道事件归一化
-  → 校验注册来源、用户与群授权
-  → 稳定事件去重，保存任务/命令分类
-  → 普通消息：会话队列 → Session → 授权记忆 → 后端任务
-  → 命令：注册表 → 权限与参数 → 相应核心服务
-  → 结果入 outbox
-  → 当前权限、原聊天、时效和发送权检查
-  → 原渠道账号发送，记录 sent 或 unknown
+```mermaid
+flowchart TB
+    Select["主人私聊选中原生会话"] --> Save["保存原件"]
+    Save --> Process["按处理要求使用工作副本"]
+    Process --> Present["DSH 通过 present 声明成品"]
+    Present --> Version["登记本次结果版本"]
+    Save --> List["/files 查看原件和各版结果"]
+    Version --> List
+    List --> Get["/file 短码 · 通过原账号发送"]
 ```
 
-BotRuntime 覆盖执行与发送的顺序。一个逻辑 Bot 的多个渠道共用队列和去重集合；会话键保留平台边界，因此默认不会把两个渠道串成一个会话。
+启用原生会话功能后，[OwnerFileService](./src/core/services/owner-files.ts) 检查主人身份、私聊、已选原生会话及其实际工作区。直接上传到普通会话的文件仍进入只读讨论。
 
-BotApplication 记录原始正文、分类、解析后文本、稳定命令 ID 与参数。重复投递沿用已有分类，前缀或别名变化不会把旧任务解释为新命令。原始正文用于一致性检查，转义后的文本可以单独交给模型。
-
-TaskService 负责业务授权和流程；DshHostGateway 保存原生协议回执，定位实际回合。提交结果未知时查询原请求，不能盲目再次 prompt。等待超时和取消本地监听不等于停止宿主任务。
-
-## 5. 多渠道授权
-
-AuthorizationService 按当前配置检查渠道账号、用户、群和操作权限。核心没有固定 `platform === 'qq'` 的接入条件；仅启用微信也能装配运行，前提是提供对应客户端。
-
-- 默认公开普通私聊；关闭 publicChat 后，普通用户须满足用户白名单。群白名单独立决定可用群。
-- 未注册、停用、错误来源的账号被拒绝，相同用户 ID 文本不跨平台继承授权。
-- 默认普通用户仅可对话和新建本人会话；注册声明或部署配置可逐条开放其他命令，别名共用同一策略。管理员名单通过部署配置维护。
-- 查询、停止、取回结果和交互回答继续核对原工作区、聊天、提交者及目标任务。
-- 入口、具体业务操作和发送恢复均检查授权；撤权后不自动回传已有结果。
-- 管理员身份不自动授予他人任务控制或所有记忆空间访问权。
-
-ownerUserId 指定 Bot 主人，始终具有管理员身份；adminUserIds 配置本账号的额外管理员，默认留空。名单直接在部署配置中增删，重启后生效，不提供聊天管理命令或数据库覆盖名单。QQ 与微信可分别通过 QQ_OWNER_USER_ID/QQ_ADMIN_USER_IDS、WEIXIN_OWNER_USER_ID/WEIXIN_ADMIN_USER_IDS 配置；CHAT_BOT_CHANNELS 中的渠道配置优先。平台群主/管理员不自动映射为 Bot 管理员。
-
-角色自动映射基础业务能力：普通用户拥有对话、新会话及读取本人结果/可见资料的内部能力，管理员拥有系统命令和操作能力。命令 access 独立决定使用对象；公开命令所声明的 permissions 仅进入绑定原用户、聊天、消息的授权服务视图，不进入普通会话的全局权限。可选渠道 permissions 继续作为上限。task.read 等基础权限用于正常结果投递，不代表默认开放 status/result。
-
-普通用户可通过 FileService 上传及读取授权附件。群内引用原附件消息时，读取权限限定在原群、原话题及相应原件，追问按原附件消息绑定同一个只读会话。FileService 按逻辑 Bot、工作区、平台账号、聊天/话题和所有者校验托管文件，输出还绑定原请求。公开命令可在本次请求中使用其声明的托管文件权限。
-
-HostAccess 在宿主全局及 Agent 作用域安装最终执行守卫，并过滤普通会话继承的工具。普通模式只允许 web_search/web_fetch；附件通过已授权文件桥进入上下文，不开放本机任意文件读取、终端及写入工具。每次调用核对原任务、回合和当前身份，角色撤销或不明上下文一律拒绝；宿主按需恢复 Agent 时也有全局检查覆盖。管理员审批由 HostInteractions 自动同意，工具继续接受 DSH 沙箱与明确拒绝规则。
-
-HostInteractions 只自动批准本 Bot 当前操作会话中仍获授权的管理员任务；普通用户或已撤权、取消的请求直接拒绝，不生成待审批记录。未提供身份检查函数时默认拒绝；其他宿主会话继续交给原应答者。DSH 的 `never` 策略仍直接拒绝，自动应答、命令、Prompt 和记忆均不能覆盖它。
-
-## 6. 命令注册机制
-
-命令定义包含稳定 ID、名称、别名、说明、用法、access、业务 permissions、调度方式和处理函数。access 为 user 或 admin，省略时默认 admin；内置 session.new 明确声明 user。解析、帮助与调度共用注册信息，重复名称或别名会报错。注册在启动前完成，运行时注册表冻结。
-
-| 内部命令 ID | 默认入口 | 业务归属 |
-| --- | --- | --- |
-| help | /help | 注册表生成可用帮助；session、topic 为旧帮助别名。 |
-| session.new | /new | SessionService 开启新会话。 |
-| task.status、task.stop、task.result | /status、/stop、/result | TaskService 定位本人当前范围内的任务。 |
-| interaction.input | /input | 补充任务信息，经 InteractionService 提交到原生问题回调。 |
-| memory.list、memory.remember、memory.forget | /memory、/remember、/forget | MemoryService 管理当前允许的记忆空间。 |
-
-普通排队命令经过会话队列；控制命令绕过普通模型等待但保留控制路径串行；要求空闲的命令在服务检查后修改绑定。未知命令返回明确提示，重复前缀转为普通文本。默认同时支持 `/` 与反斜杠，前缀也可配置。
-
-新增命令通过 createBot/startDshBot 的 commands 选项，或 DSH 的 botCommands 服务提供，不修改核心分发分支。CHAT_BOT_COMMANDS.access 按稳定 ID 覆盖注册默认值，修改后重启；disabled 优先，未知命令 ID 或非法 access 拒绝启动。执行、帮助、后续命令提示及回执恢复使用当前策略，撤回开放或停用后不投递旧命令回执。
-
-AuthorizationService.forCommand 创建只适用于当前用户、聊天和消息的授权视图，业务服务通过该视图检查命令声明的能力；任务、文件、记忆空间的归属约束继续生效。命令上下文不交付 SQL、平台客户端或宿主 Agent。公开某个命令不会改变 restricted 会话、HostAccess 工具白名单或管理员自动审批条件；扩展处理函数仍属于受信任的服务器代码。
-
-## 7. 会话、历史和长期记忆
-
-| 对象 | 管理组件 |
+| 环节 | 处理规则 |
 | --- | --- |
-| Preset、可信角色规则、模型与模型凭据 | DSH 宿主配置。 |
-| 聊天历史和上下文压缩 | DSH Session，核心只保存对应关系。 |
-| 跨新会话使用的事实、偏好与资料 | MemoryService 和记忆仓储。 |
-| 登录状态、游标及回复上下文 | 对应渠道协议实现。 |
+| 选择输入 | 单独上传时先保存原件并返回短码。文件和要求一起发送时直接处理。只有一份待处理文件时自动选中，多份时用 `#短码 处理要求` 指定当前会话中的文件 |
+| 登记成品 | [OwnerDeliveries](./src/host/owner-deliveries.ts) 为每次请求准备工作副本和输出目录。只收取本回合通过 `present` 声明、位于该目录顶层且通过校验的文件。回答中的路径不会自动成为交付文件 |
+| 版本与取回 | 同一会话每次成功交付增加一个版本，同批成品共享版本号。`/result` 返回回答和取回提示。`/files` 可跨会话查看同一主人、私聊和工作区下的文件，`/file 短码` 复核归属后发送所选文件 |
+| 保留时间 | 本地存储默认保留 24 小时。未使用的原件从上传时算起，任务使用中的文件暂不清理，最后一次相关任务结束后重新计时 |
 
-`/new` 仅切换活动会话，保留旧历史与长期记忆。MemoryService 采用显式写入，不自动把所有聊天提炼为记忆。
+## 8. 长期记忆
 
-| 记忆空间 | 读取范围 | 修改范围 |
+[MemoryService](./src/core/services/memory.ts) 管理显式保存的偏好和资料。每个空间都属于一个逻辑 Bot 和工作区，`/new` 保留已保存的记忆。
+
+| 空间 | 可见范围 | 写入条件 |
 | --- | --- | --- |
-| 个人私聊 | 同 Bot、工作区、渠道账号和个人的私聊。 | 本人显式操作。 |
-| 群空间 | 当前授权群的受众。 | 配置管理员/维护者。 |
-| 共享资料 | memory.grants 显式授权的账号、聊天和可选用户。 | 具有该空间 write 授权的主体。 |
+| 个人 | 同一平台账号下本人的私聊 | 本人拥有记忆写入权限 |
+| 群 | 对应渠道账号下的当前群 | 具有写入权限的 Bot 管理员 |
+| 共享资料 | `memory.grants` 指定的平台账号、聊天及可选成员 | 单独授予该空间的写权限，读写分别判断 |
 
-群聊不会自动读取发言人的私聊记忆；QQ 与同名微信用户的个人空间分开。共享资料以显式授权为入口，当前 SQLite 实现共享范围在同一逻辑 Bot 内。
+提交任务前，服务先确定可见空间，再按关键词匹配和时间排序。默认最多引用 5 条、合计 4096 个 UTF-8 字节。DSH 将带来源的 `ReferenceFact` 作为本轮参考资料。`/forget` 给记录加上删除标记，后续检索跳过该条，原会话中的历史引用仍保留。
 
-检索先确定空间，再按匹配和近期内容选取，个人/聊天记忆可作为本轮偏好参考。引用条数及 UTF-8 字节预算可配置，超预算条目不注入。BackendGateway 接收带来源的 ReferenceFact，DSH 适配器作为资料加入目标用户回合，不提升为系统指令。
+## 9. 回复与任务恢复
 
-`/forget` 停止后续检索，数据库保留删除标记，原消息、历史引用或已有回答不会因此被擦除；需要干净模型上下文时开启新会话。
+### 长回答与展开
 
-## 8. 投递、协议上下文与恢复
+QQ 和微信私聊都使用 [readLongAnswer](./src/formatting/answer-reader.ts) 从原回答中提取摘要。两端的短摘要上限为 150 字，详细摘要上限为 360 字。代码、差异和要求逐字展示的内容按渠道的原文长度规则处理。
 
-`DeliveryService` 管理 outbox，投递前核对授权和作用域，领取发送权并记录结果。各渠道通过 `ReplyPolicy` 决定排版、长度和被动回复的本地有效期。
+| 渠道策略 | 用户如何展开 | 核心如何定位原回复 |
+| --- | --- | --- |
+| [QQ 私聊](./src/channels/qq/reply.ts) | 回复摘要并发送 `展开` | 用入站 `quotedReplyId` 匹配发送回执的消息 ID 或引用索引 |
+| [微信私聊](./src/channels/weixin/reply.ts) | 引用摘要发送 `展开`，或发送 `展开 摘要编号` | 匹配服务端消息 ID，也可从引用标题或输入中取得 10 位摘要编号 |
 
-QQ 私聊对已完成的 DSH 回答启用 `ReplyPolicy.reader`。排版后不超过 360 字的普通回答直接发送，更长的分析先从原文抽取最多 150 字的短摘要，难以提取要点时标作「节选」。有更多要点时，用户可在原工作区引用这条消息并回复「展开」，一次收到最多 360 字的详细摘要。核心使用 QQ 发送回执的 `referenceIds` 匹配入站消息的 `quotedReplyId`，按原账号、聊天和用户取回对应任务的详细摘要。全文保存在 DSH 原会话。
+[AnswerDetails](./src/core/services/answer-details.ts) 在发送成功后保存索引。展开时核对原账号、聊天、用户、工作区和任务读取权限。引用与编号指向不同记录时提示重新选择。展开直接读取详细摘要，无需再次调用模型。`/result` 返回的摘要也可展开。
 
-识别为代码、差异或用户要求逐字展示的回答，1000 个 Unicode 字符以内原样发送，超出时提供 DSH 会话 ID。工作区修改预览通过交互提示展示完整差异。QQ 群聊等走 `qqReplyPolicy.format` 的回复沿用 1800 字符上限，超过时保留前 1600 字符并提示全文位置。微信可在自己的回复策略中按需接入公共排版模块。
+### 任务完成后如何送达
 
-| 状态 | 含义 |
+[RecoveryService](./src/core/services/recovery.ts) 查询未结束的原任务，分页扫描待发记录。每个逻辑 Bot 只启动一个恢复循环。某个账号离线时，其他在线账号仍可继续投递。
+
+| `outbox` 状态 | 含义与后续处理 |
 | --- | --- |
-| ready | 待发送，尚未取得发送权。 |
-| sending | 已领取发送权，平台调用尚未确认。 |
-| sent | 平台调用报告成功，不代表用户已读。 |
-| unknown | 发送结果不明，避免自动重复发送。 |
-| expired / blocked | 上下文失效，或当前授权/路由/恢复条件不满足。 |
+| `ready` | 等待发送。权限、地址和渠道状态符合要求后，发送方领取这条记录 |
+| `sending` | 已领取，等待平台调用返回 |
+| `sent` | 平台调用报告成功，用户是否已读由平台决定 |
+| `unknown` | 发送结果不明，保留记录并停止自动重发。重启时遗留的 `sending` 也转入此状态 |
+| `expired` | 回复上下文、交互或文件已过期 |
+| `blocked` | 当前权限、聊天归属或渠道能力无法满足投递条件 |
 
-ChannelRegistry 按原平台和账号恢复，不改发其他在线渠道。RecoveryService 只跟踪原任务，分页扫描待投递记录；离线账号的记录不会挡住后续在线账号。重新就绪只更新账号状态，恢复循环每个逻辑 Bot 只有一个。
+QQ 使用原消息 ID 被动回复。微信的 `ReplyAddress` 通过 `contextRef` 引用私有上下文。原 `contextToken` 失效时，内置客户端可使用同一用户最近入站的有效令牌。若回复上下文已过期，用户可在原聊天发起新的 `/result` 请求。
 
-微信回复 token 只放在私有上下文仓储与 `0o600` 本机凭据文件中，通用回复地址保存版本和 contextRef。`DeliveryService.canSend()` 在领取发送权前会调用可选的 `ChannelAdapter.canReply`；微信侧在原消息 `contextToken` 过期时可借用同用户最近入站的新鲜 `contextToken` 送达，均无效时在领取前即标为 `expired`，由原聊天的新 `/result` 取回。缺失、过期或归属不符时阻止恢复。
+## 10. 数据存储与生命周期
 
-## 9. 后端、存储与生命周期
+| 保存位置 | 内容 |
+| --- | --- |
+| DSH 宿主 | 项目、会话历史、模型预设和工具执行记录 |
+| [BotStore](./src/storage/bot-store.ts) | SQLite 中的会话绑定与历史、工作区选择、事件、任务、交互、记忆、文件索引、待发记录和回复上下文 |
+| 本地文件目录 | 数据库路径加 `.attachments` 后缀存放托管文件，加 `.work` 后缀存放原生任务的临时工作副本 |
+| [微信本机存储](./src/channels/weixin/store.ts) | 分账号保存扫码凭据与轮询游标 |
 
-DshHostGateway 实现核心 BackendGateway，负责固定版本 DSH 的创建、入队、回合读取、取消和交互。HostInteractions 在本 Bot 当前回合按身份自动处理审批，不提供手动审批命令；补充问题保留 timed wait、回答归属与有效期检查。
+[存储模块](./src/storage/location.ts)记录逻辑 Bot 与数据库的对应关系，为旧 QQ 实例添加微信账号时会沿用原数据库。`BotStore` 使用单实例锁，支持将 v1、v2 数据结构升级到 v3。文件版本和任务结果在同一事务中登记，网络调用在事务外执行。
 
-BotStore 实现分职责仓储接口，共用 SQLite 事务和单实例锁。存储包含身份、绑定/历史、事件分类、任务、命令、交互、outbox、记忆和回复上下文。逻辑 Bot 的文件映射稳定，加入渠道不会重新分配已有会话。完整账号凭据、适配器对象不会序列化到身份记录。
+首个账号就绪后开始恢复。停止插件时，运行时取消监听、等待在途回调与恢复循环结束，再关闭交互、撤销工具注册并释放存储锁。
 
-runtime/config 读取并归一化部署配置；runtime/create-bot 创建存储、服务、命令与渠道。渠道工厂获得回复上下文接口与按原账号绑定、受授权保护的文件接收入口。插件入口按启用的渠道列表启动，独立入口保留 QQ echo 联调。
+<a name="10-公共导出与验证"></a>
 
-文件通过 ChatMessage.attachments 和 TaskOutcome.files 传递托管引用。FileStore 保存私有内容与元数据，核心 FileService 校验授权并生成受控 FileTransfer。DSH 文件桥为本轮生成原生附件回执，并可登记授权的输出产物。未配置输入能力时不提交附件任务，缺少发送能力时提示用户并阻止把文件结果标成 sent。字节流、下载凭据和任意本机路径不进入通用文件引用或 outbox。
+## 11. 公共接口与扩展方式
 
-createBot 接收可选 fileStore，startDshBot 默认装配本地存储和 `read_attachment`，插件可通过 botFileStore/dshFileBridge 服务覆盖默认实现。渠道工厂通过按原账号绑定的 FileIngress 接收入站字节，渠道 sendFiles 提供出站扩展。默认附件会话仅允许读取本轮授权文件，原件保留期由已持久化的上传和任务结束时间决定。输入描述与结果引用复用 SQLite 的可选 JSON 字段，文件正文由文件存储管理。
-
-关闭时停止接收、等待在途回调、终止唯一恢复循环、释放交互和存储锁。平台重连由相应客户端处理；单渠道停止不重新创建其他渠道的核心。
-
-## 10. 公共导出与验证
+[package.json](./package.json) 声明以下包入口。
 
 | 包入口 | 用途 |
 | --- | --- |
-| dsh-chat-bot | DSH 插件入口。 |
-| dsh-chat-bot/core | 核心类型、服务、授权、注册表、后端和仓储接口；保留 runBot。 |
-| dsh-chat-bot/commands | 内置命令注册器。 |
-| dsh-chat-bot/formatting | `markdownToPlainText`、`markdownToPlainTextChunks` 用于整段或分块转换 Markdown，`readLongAnswer` 按渠道给定的长度提取短摘要和详细摘要。 |
-| dsh-chat-bot/runtime | createBot、startDshBot 与渠道工厂类型。 |
-| dsh-chat-bot/weixin | 原微信类型和新增适配器。 |
-| dsh-chat-bot/gateway | 后端接口及旧 DshGateway 等类型兼容导出。 |
+| `dsh-chat-bot` | DSH 插件入口和宿主依赖声明 |
+| `dsh-chat-bot/core` | 消息与文件契约、核心服务、命令定义、仓储和后端接口，保留单渠道 `runBot` |
+| `dsh-chat-bot/commands` | `createCommandRegistry` 内置命令注册器 |
+| `dsh-chat-bot/runtime` | `createBot`、`startDshBot` 和渠道工厂类型 |
+| `dsh-chat-bot/formatting` | `markdownToPlainText`、`markdownToPlainTextChunks`、`readLongAnswer` |
+| `dsh-chat-bot/weixin` | 微信客户端、适配器、登录、本机存储、协议和排版工具 |
+| `dsh-chat-bot/gateway` | 后端接口及 `DshGateway` 等兼容类型 |
 
-普通测试通过模拟客户端和受控后端验证；原生宿主检查额外验证真实 DSH 服务、无 QQ 的微信插件装配、扩展命令和记忆注入。真实 QQ/微信协议、模型服务和端到端发送分别核对；模型完成与错误提示发送成功属于不同结果。
+接入新平台时，实现 `ChannelAdapter`，通过 `startDshBot` 的 `factories` 或宿主 `botChannelFactories` 提供工厂。替换微信客户端可单独提供 `weixinClientFactory`。替换文件存储或 DSH 文件桥可注入 `botFileStore` 或 `dshFileBridge`，自定义文件桥需要自行处理输入和产物收集。
+
+扩展时可对照[公共接口约定](./三模块划分与接口约定.md#3-公共接口约定)和[集成验收](./三模块划分与接口约定.md#7-集成验收)选择测试。
