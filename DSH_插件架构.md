@@ -26,9 +26,11 @@ flowchart TB
     App --> Registry["CommandRegistry · 命令分发"]
     App --> Services["会话与历史、任务、交互、记忆、文件"]
     Registry --> Services
+    Registry --> Permissions["PermissionsService · 工具确认策略"]
     Services --> Gateway["BackendGateway"]
     Gateway --> DSH["DshHostGateway · DSH 会话与工具"]
     Services --> Store["仓储接口 · SQLite 与本地文件"]
+    Permissions --> Store
     App --> Delivery["DeliveryService · 回复投递"]
     Recovery["RecoveryService · 任务恢复"] --> Delivery
     Delivery --> Store
@@ -41,6 +43,7 @@ flowchart TB
 | 平台事件如何变成统一消息 | [QQ 适配器](./src/channels/qq/adapter.ts)、[微信适配器](./src/channels/weixin/adapter.ts)、[消息契约](./src/core/contracts.ts) |
 | 如何排队、判断权限和分发请求 | [BotRuntime](./src/core/bot.ts)、[BotApplication](./src/core/application.ts)、[AuthorizationService](./src/core/authorization.ts) |
 | 命令如何调用业务服务 | [内置命令](./src/commands/)、[命令上下文](./src/core/commands/types.ts)、[核心服务](./src/core/services/) |
+| 如何决定工具调用是否需要主人确认 | [PermissionsService](./src/core/services/permissions.ts)、[HostInteractions](./src/host/interactions.ts)、[HostAccess](./src/host/access.ts) |
 | 如何调用 DSH 和保存状态 | [核心接口](./src/core/ports/)、[宿主适配](./src/host/)、[存储实现](./src/storage/) |
 | 如何生成和发送回复 | [公共排版](./src/formatting/)、[DeliveryService](./src/core/services/delivery.ts)、[ChannelRegistry](./src/core/channels.ts) |
 
@@ -82,7 +85,31 @@ QQ 群主和群管理员身份不会自动授予 Bot 管理权限。任务操作
 | --- | --- |
 | 管理员常规操作 | 插件对当前仍获授权的管理员任务自动应答 DSH 审批。模型需要补充信息时，通过 `/input` 回答 |
 | 主人在额外工作区的普通会话中修改文件 | [编辑工具](./src/host/workspace-edit.ts)先展示修改预览。主人在原私聊回复 `确认` 或 `取消`，写入前工具会再核对文件版本 |
-| 主人在原生会话中处理上传文件 | 从首次处理附件开始，机器人在该会话中每次调用工具都要请主人确认，`read_attachment` 和 `present` 除外。主人通过 `/input 交互ID 确认` 或 `/input 交互ID 取消` 回答 |
+| 主人在原生会话中处理上传文件 | 从首次处理附件的回合开始，当前及后续 Bot 回合按工作区的[工具确认策略](#工具确认策略)决定是否请求确认 |
+
+### 工具确认策略
+
+[DshHostGateway](./src/host/dsh-host-gateway.ts) 在原生会话首次使用上传文件时为任务设置 `confirmTools`，同一会话后续的 Bot 任务也会带上这个标记。`HostInteractions` 和 `HostAccess` 共用 `shouldConfirmTool`，分别在请求审批和执行工具时检查是否需要额外确认。
+
+```mermaid
+flowchart TB
+    Task{"任务带有 confirmTools 标记？"} -->|否| Normal["沿用常规审批和工具限制"]
+    Task -->|是| Mode["优先使用工作区设置，其次使用全局默认值"]
+    Mode --> Select{"当前模式"}
+    Select -->|bypass| Skip["跳过额外确认"]
+    Select -->|strict| Tool{"读取附件、交付成品或本次调用已确认？"}
+    Tool -->|是| Skip
+    Tool -->|否| Ask["通过 /input 等待主人确认"]
+    Ask -->|取消或超时| Deny["拒绝本次操作"]
+    Ask -->|确认| Check["核对任务身份与宿主工具限制"]
+    Skip --> Check
+```
+
+`PermissionsService` 优先使用工作区设置，其次使用全局默认值。两者均未设置时使用 `strict`。全局设置限定在同一逻辑 Bot、平台、渠道账号和主人身份内。
+
+在 `strict` 下，`read_attachment` 和 `present` 免额外确认，其他工具由主人通过 `/input` 逐次确认。在 `bypass` 下，插件自动批准符合条件的宿主审批请求。两种模式都保留原有的工具权限、宿主拒绝规则和普通工作区的编辑预览。
+
+运行时通过 [modeForTask](./src/runtime/create-bot.ts) 在每次检查时读取策略。任务中途切换模式会影响后续调用，已发出的确认请求仍等待主人回答或超时。
 
 ## 5. 会话与工作区管理
 
@@ -103,7 +130,9 @@ QQ 群主和群管理员身份不会自动授予 Bot 管理权限。任务操作
 - `/resume` 通过完整 ID 选中旧会话。后续消息沿用该会话实际所属的工作区，`/ws` 的选择保持不变。
 - `/new` 在 `/ws` 选中的工作区开始新会话。默认先重置绑定，下一条普通消息到达时再创建。开启 `CHAT_BOT_OWNER_NATIVE=1` 后，主人私聊发送 `/new` 会立即创建并选中原生 DSH 会话。
 
-例如，主人用 `/ws use 周报` 选择周报项目，再用 `/resume` 接续预算项目的原生会话。此时提问和处理文件都在预算项目中进行。发送 `/new` 后，新会话属于周报项目。
+`/permissions` 优先使用已选原生会话所属的工作区，否则使用 `/ws` 选中的工作区。执行工具时，`PermissionsService` 优先读取任务的 `fileScope.workspaceId`，缺省时取会话所属的工作区。
+
+例如，主人用 `/ws use 周报` 选择周报项目，再用 `/resume` 接续预算项目的原生会话。此时提问、处理文件和调整确认模式都针对预算项目。发送 `/new` 后，新会话属于周报项目，使用该项目的确认模式。
 
 查询或停止附件任务时，[TaskService](./src/core/services/task.ts) 还会核对命令接收和执行时的工作区。即使指定了任务 ID，切换项目后也需要先回到原项目才能操作之前的附件任务。
 
@@ -133,6 +162,7 @@ QQ 群主和群管理员身份不会自动授予 Bot 管理权限。任务操作
 | `session.resume` | `/resume` | `serial` | 接续已有会话 |
 | `workspace.select` | `/ws` | `serial` | 列出、切换、重命名或汇总工作区 |
 | `owner.files` | `/files`、`/file` | `serial` | 列出或取回文件 |
+| `owner.permissions` | `/permissions`、`/permission` | `control` | 查询或设置原生会话的工具确认模式 |
 | `memory.list` | `/memory` | `control` | 列出可见记忆 |
 | `memory.remember` | `/remember` | `serial` | 保存记忆 |
 | `memory.forget` | `/forget` | `serial` | 删除记忆 |
@@ -141,7 +171,9 @@ QQ 群主和群管理员身份不会自动授予 Bot 管理权限。任务操作
 
 ### 帮助菜单如何生成
 
-`access` 可设为 `user` 或 `admin`，省略时按 `admin` 处理。默认对普通用户开放 `/help`、`/new`、`/status`、`/stop` 和 `/result`。`/history`、`/resume` 还要检查私聊授权。`/ws` 和 `/files` 限主人私聊，文件命令仅在原生会话功能开启时注册。
+`access` 可设为 `user` 或 `admin`，省略时按 `admin` 处理。默认对普通用户开放 `/help`、`/new`、`/status`、`/stop` 和 `/result`。`/history`、`/resume` 还要检查私聊授权。
+
+`/ws`、`/files` 和 `/permissions` 仅限主人私聊。后两条命令只在 `CHAT_BOT_OWNER_NATIVE=1` 时注册。若渠道配置了 `permissions` 权限列表，使用 `/permissions` 还需要列出 `owner.permissions`。即使将该命令的 `access` 设为 `user`，服务仍会核对主人身份和聊天类型。
 
 `/help` 先筛选有权执行的命令，再由 [describeCommand](./src/core/commands/help.ts) 按当前聊天、可用工具和渠道能力调整子命令。比如渠道缺少文件发送能力时，`/files` 只展示列表用法。恢复待发的帮助消息时，插件会重新生成菜单。
 
@@ -190,6 +222,7 @@ flowchart TB
 | 环节 | 处理规则 |
 | --- | --- |
 | 选择输入 | 单独上传时先保存原件并返回短码。文件和要求一起发送时直接处理。只有一份待处理文件时自动选中，多份时用 `#短码 处理要求` 指定当前会话中的文件 |
+| 处理附件 | 仅保存原件时不触发工具确认。实际处理时按[工具确认策略](#工具确认策略)检查每次工具调用，两种模式都要核对文件归属 |
 | 登记成品 | [OwnerDeliveries](./src/host/owner-deliveries.ts) 为每次请求准备工作副本和输出目录。只收取本回合通过 `present` 声明、位于该目录顶层且通过校验的文件。回答中的路径不会自动成为交付文件 |
 | 版本与取回 | 同一会话每次成功交付增加一个版本，同批成品共享版本号。`/result` 返回回答和取回提示。`/files` 可跨会话查看同一主人、私聊和工作区下的文件，`/file 短码` 复核归属后发送所选文件 |
 | 保留时间 | 本地存储默认保留 24 小时。未使用的原件从上传时算起，任务使用中的文件暂不清理，最后一次相关任务结束后重新计时 |
@@ -242,6 +275,8 @@ QQ 使用原消息 ID 被动回复。微信的 `ReplyAddress` 通过 `contextRef
 | [BotStore](./src/storage/bot-store.ts) | SQLite 中的会话绑定与历史、工作区选择、事件、任务、交互、记忆、文件索引、待发记录和回复上下文 |
 | 本地文件目录 | 数据库路径加 `.attachments` 后缀存放托管文件，加 `.work` 后缀存放原生任务的临时工作副本 |
 | [微信本机存储](./src/channels/weixin/store.ts) | 分账号保存扫码凭据与轮询游标 |
+
+`BotStore` 在 SQLite 的 `owner_permissions` 表中按 `scope` 保存模式。工作区记录在全局身份信息之外还包含工作区 ID。新建会话、切换工作区或重启插件都会保留记录。`/permissions reset` 只删除当前工作区的记录，因此全局值为 `bypass` 时仍会免确认。
 
 [存储模块](./src/storage/location.ts)记录逻辑 Bot 与数据库的对应关系，为旧 QQ 实例添加微信账号时会沿用原数据库。`BotStore` 使用单实例锁，支持将 v1、v2 数据结构升级到 v3。文件版本和任务结果在同一事务中登记，网络调用在事务外执行。
 
